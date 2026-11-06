@@ -1,3 +1,5 @@
+import { createLiveUpdates } from "./live";
+
 import type {
   AgentDetailResponse,
   AgentsResponse,
@@ -8,13 +10,16 @@ import type {
 } from "./types";
 
 const baseUrl = (import.meta.env.VITE_VIVARIUM_URL as string | undefined)?.replace(/\/$/, "") ?? "";
-const token = import.meta.env.VITE_VIVARIUM_TOKEN as string | undefined;
+const configuredToken = import.meta.env.VITE_VIVARIUM_TOKEN as string | undefined;
 
 function headers(): HeadersInit {
   const h: Record<string, string> = { Accept: "application/json" };
+  const token = configuredToken || (typeof sessionStorage !== "undefined" ? sessionStorage.getItem("vivarium.token") : null);
   if (token) h.Authorization = `Bearer ${token}`;
   return h;
 }
+
+export const liveUpdates = createLiveUpdates({ url: `${baseUrl}/v1/live`, headers });
 
 async function postJson<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(`${baseUrl}${path}`, {
@@ -39,13 +44,34 @@ async function getJson<T>(path: string): Promise<T> {
 }
 
 export function apiBaseLabel(): string {
-  return baseUrl || "(dev proxy → :8787)";
+  return baseUrl || "(同源本地服务)";
 }
 
-export async function fetchSessions(limit = 50, agentId?: string): Promise<SessionsResponse> {
+export async function fetchSessions(limit = 50, agentId?: string, archived = false, offset = 0): Promise<SessionsResponse> {
   const agent = agentId ? `&agent_id=${encodeURIComponent(agentId)}` : "";
-  return getJson(`/v1/sessions?limit=${limit}${agent}`);
+  return getJson(`/v1/sessions?limit=${limit}${agent}&archived=${archived ? 1 : 0}&offset=${offset}`);
 }
+
+export class ControlError extends Error {
+  constructor(message: string, public status: number) { super(message); }
+}
+export async function controlPost<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${baseUrl}${path}`, {
+    method: "POST", headers: { ...headers(), "Content-Type": "application/json", "X-Vivarium-Control": "1" },
+    body: JSON.stringify(body),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new ControlError(result.detail ?? result.error ?? "操作失败", res.status);
+  return result as T;
+}
+export const archiveSession = (id: string, archived: boolean) => controlPost(`/v1/sessions/${encodeURIComponent(id)}/archive`, { archived });
+export const fetchSessionControl = (id: string) => getJson<import("./types").SessionControl>(`/v1/sessions/${encodeURIComponent(id)}/control`);
+export const fetchConnectors = () => getJson<{ connectors: import("./types").ConnectorDescriptor[] }>("/v1/connectors");
+export const fetchConnectionSessions = (connector: string) => getJson<{ agents: import("./types").PaseoAgent[] }>(`/v1/connections/${encodeURIComponent(connector)}`);
+export const connectSession = (connector: string, remoteId: string, agentId: string) => controlPost<{ session: import("./types").SessionSummary }>(`/v1/connections/${encodeURIComponent(connector)}`, { remote_id: remoteId, agent_id: agentId });
+export const fetchMagpieUsage = () => getJson<import("./types").MagpieUsage>("/v1/telemetry/magpie");
+export const sendSessionAction = (id: string, commandId: string, action: Record<string, unknown>) =>
+  controlPost<{ status: string; detail?: string }>(`/v1/sessions/${encodeURIComponent(id)}/control/actions`, { command_id: commandId, action });
 
 export async function fetchAgents(limit = 50, includeArchived = false): Promise<AgentsResponse> {
   const archived = includeArchived ? "&include_archived=1" : "";

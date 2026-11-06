@@ -1,4 +1,5 @@
 import type { SemanticEmojiKey } from "@vivarium/schema";
+import { useState } from "react";
 import { usePlugins } from "../plugins/PluginContext";
 
 type Props = {
@@ -10,8 +11,9 @@ type Props = {
 export function SemanticIcon({ semanticKey, className, alt }: Props) {
   const { resolveEmojiUrl, resolveEmojiGlyph } = usePlugins();
   const url = resolveEmojiUrl(semanticKey);
-  if (url) {
-    return <img src={url} alt={alt ?? semanticKey} className={className ?? "semantic-icon"} />;
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (url && failedUrl !== url) {
+    return <img src={url} alt={alt ?? semanticKey} className={className ?? "semantic-icon"} onError={() => setFailedUrl(url)} />;
   }
   return (
     <span className={className ?? "semantic-icon semantic-icon--glyph"} aria-hidden>

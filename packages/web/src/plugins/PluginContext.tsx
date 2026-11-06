@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -13,6 +14,7 @@ import {
   loadPluginPack,
   PLUGIN_CATALOG,
   PLUGIN_STORAGE_KEY,
+  INITIAL_PLUGIN_ID,
   type LoadedPlugin,
 } from "./host";
 import { defaultTheme } from "../theme/skin";
@@ -38,44 +40,66 @@ const emptyPlugin: LoadedPlugin = {
   theme: defaultTheme,
   emojiUrls: {},
   avatarUrl: null,
+  scene: null,
 };
+
+function initialPluginId(): string {
+  const linked = new URLSearchParams(window.location.search).get("scene");
+  if (linked && PLUGIN_CATALOG.some((entry) => entry.id === linked)) return linked;
+  try { return localStorage.getItem(PLUGIN_STORAGE_KEY) ?? INITIAL_PLUGIN_ID; }
+  catch { return INITIAL_PLUGIN_ID; }
+}
+
+function persistPluginId(id: string): void {
+  try { localStorage.setItem(PLUGIN_STORAGE_KEY, id); }
+  catch { /* The selected world still works when browser storage is unavailable. */ }
+}
 
 export function PluginProvider({ children }: { children: ReactNode }) {
   const [activeId, setActiveIdState] = useState(
-    () => localStorage.getItem(PLUGIN_STORAGE_KEY) ?? "builtin:default",
+    initialPluginId,
   );
   const [plugin, setPlugin] = useState<LoadedPlugin>(emptyPlugin);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const request = useRef(0);
 
   const activate = useCallback(async (id: string) => {
+    const currentRequest = ++request.current;
     setLoading(true);
     setError(null);
     const entry = PLUGIN_CATALOG.find((p) => p.id === id) ?? PLUGIN_CATALOG[0]!;
     try {
       const loaded = await loadPluginPack(entry);
+      if (currentRequest !== request.current) return;
       applyLoadedPlugin(loaded);
       setPlugin(loaded);
-      setActiveIdState(id);
-      localStorage.setItem(PLUGIN_STORAGE_KEY, id);
+      setActiveIdState(entry.id);
+      persistPluginId(entry.id);
     } catch (e) {
+      if (currentRequest !== request.current) return;
       setError(e instanceof Error ? e.message : String(e));
       applyLoadedPlugin(emptyPlugin);
       setPlugin(emptyPlugin);
       setActiveIdState("builtin:default");
-      localStorage.setItem(PLUGIN_STORAGE_KEY, "builtin:default");
+      persistPluginId("builtin:default");
     } finally {
-      setLoading(false);
+      if (currentRequest === request.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    const id = localStorage.getItem(PLUGIN_STORAGE_KEY) ?? "builtin:default";
-    void activate(id);
+    void activate(initialPluginId());
+    return () => { ++request.current; };
   }, [activate]);
 
   const setActiveId = useCallback(
     (id: string) => {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("scene") && PLUGIN_CATALOG.some((entry) => entry.id === id)) {
+        url.searchParams.set("scene", id);
+        window.history.replaceState(null, "", url);
+      }
       void activate(id);
     },
     [activate],

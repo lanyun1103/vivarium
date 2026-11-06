@@ -83,10 +83,10 @@ export function CreateAgentForm({ onCreated }: { onCreated: () => void }) {
           .finally(() => setPending(false));
       }}
     >
-      <h3>新建产品线</h3>
+      <h3>认识新伙伴</h3>
       <div className="create-agent__row">
         <label>
-          slug
+          标识（英文）
           <input
             className="handoff-input"
             value={agentId}
@@ -97,7 +97,7 @@ export function CreateAgentForm({ onCreated }: { onCreated: () => void }) {
           />
         </label>
         <label>
-          显示名
+          伙伴名字
           <input
             className="handoff-input"
             value={displayName}
@@ -108,7 +108,7 @@ export function CreateAgentForm({ onCreated }: { onCreated: () => void }) {
           />
         </label>
         <button type="submit" className="btn-primary" disabled={pending}>
-          {pending ? "创建中…" : "创建"}
+          {pending ? "正在准备新位置…" : "欢迎新伙伴"}
         </button>
       </div>
       {error && <p className="handoff-error">{error}</p>}
@@ -136,7 +136,7 @@ export function BrainPanel({
         <h3>进度与建议</h3>
         <span className="muted">只生成文案，不外发</span>
       </div>
-      {loading && !data && <p className="muted">正在整理这条产品线…</p>}
+      {loading && !data && <p className="muted">正在整理这条项目分组…</p>}
       {error && <p className="handoff-error">{error}</p>}
       {data && (
         <>

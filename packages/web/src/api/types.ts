@@ -13,6 +13,10 @@ export type SessionSummary = {
   route_source: string | null;
   route_reason: string | null;
   agent_locked: boolean;
+  archived_at?: string | null;
+  runtime_state?: "running" | "paused" | "waiting_input" | null;
+  state_reason?: string | null;
+  state_updated_at?: string | null;
 };
 
 export type LinePolicy = {
@@ -129,8 +133,27 @@ export type HandoffResponse = {
 export type SessionsResponse = {
   sessions: SessionSummary[];
   count: number;
+  has_more?: boolean;
 };
+
+export type AIRequest = {
+  id: string; name: string; kind: string; title?: string; description?: string;
+  input?: { questions?: Array<{ id?: string; header?: string; question: string; multiSelect?: boolean; options?: Array<{ label: string; description?: string }> }>; [key: string]: unknown };
+  detail?: unknown;
+  actions?: Array<{ id: string; label: string; behavior: "allow" | "deny" }>;
+};
+export type SessionControl = {
+  capabilities?: { observe: boolean; transcript: boolean; reply: boolean; permissions: boolean; usage: boolean };
+  connector_id?: string; connector_name?: string; notice?: string;
+  connected: boolean; remote_id?: string; provider?: string; model?: string; status?: string;
+  synced_at?: string; error?: string | null; can_reply?: boolean;
+  requests?: AIRequest[]; turns?: Array<{ role: string; content: string; id?: string }>;
+};
+export type PaseoAgent = { id: string; title?: string; provider: string; model?: string; status: string; cwd: string };
 
 export type AgentsResponse = {
   agents: AgentSummary[];
 };
+
+export type ConnectorDescriptor = { id: string; name: string; kind: "hooks" | "connection" | "telemetry"; capabilities: NonNullable<SessionControl["capabilities"]> };
+export type MagpieUsage = { available: boolean; version?: string; period?: string; calls?: number; errors?: number; input?: number; output?: number; cost?: number; error?: string };

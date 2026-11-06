@@ -1,0 +1,25 @@
+.session-control { border: 1px solid var(--accent-soft, #dce7d8); border-radius: 14px; padding: 16px; margin: 18px 0; background: #fafbf6; }
+.session-control__heading, .control-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.session-control h3, .session-control h4 { margin: 0 0 8px; }
+.session-control .muted { font-size: 12px; }
+.control-connection { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.control-connection span { color: #426a45; margin-left: 8px; }
+.control-conversation { max-height: 360px; overflow-y: auto; margin: 16px 0; scroll-behavior: smooth; }
+.control-turn { padding: 12px; border-radius: 10px; background: white; margin-bottom: 8px; }
+.control-turn--user { background: #edf1e6; }
+.control-turn strong { font-size: 11px; color: #6b795f; }
+.control-turn p, .control-request p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; margin: 6px 0; }
+.session-control textarea { width: 100%; box-sizing: border-box; min-height: 64px; resize: vertical; border: 1px solid #cbd5c3; border-radius: 8px; background: white; color: #25382c; padding: 10px; margin: 8px 0; font: inherit; font-size: 13px; }
+.session-control label { font-size: 13px; }
+.session-control button:disabled { opacity: .5; cursor: not-allowed; }
+.control-request { background: #fff7df; border: 1px solid #ecda9c; border-radius: 10px; padding: 12px; margin: 12px 0; }
+.control-request fieldset { border: 0; padding: 8px 0; min-width: 0; }
+.control-request legend { font-size: 13px; font-weight: 600; }
+.control-request pre { overflow: auto; max-height: 220px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.control-option { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0; }
+.control-option small { display: block; color: #6b715f; margin-top: 3px; }
+.control-error { color: #9c352b; font-size: 13px; overflow-wrap: anywhere; }
+.control-success { color: #3c6b3e; font-size: 13px; }
+.connect-ai { background: white; padding: 20px; border: 1px solid #dce4d5; border-radius: 14px; margin: 16px 0; }
+.connect-ai select { max-width: 100%; padding: 9px; border: 1px solid #ccd5c4; border-radius: 8px; margin: 8px 0; display: block; }
+.connect-ai label { display: block; font-size: 13px; }

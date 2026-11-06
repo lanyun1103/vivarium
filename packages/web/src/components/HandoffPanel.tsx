@@ -45,11 +45,11 @@ export function HandoffPanel({ sessionId, defaultHarness }: Props) {
 
   return (
     <section className="detail-section handoff-panel">
-      <h3>换马 / Handoff</h3>
-      <p className="muted">Package context for another harness (PoC — manual resume).</p>
+      <h3>换马接续</h3>
+      <p className="muted">把这段工作的目标和上下文，交给另一个工具继续。</p>
       <div className="handoff-row">
         <label className="handoff-label">
-          Target harness
+          接续工具
           <input
             className="handoff-input"
             value={toHarness}
@@ -58,7 +58,7 @@ export function HandoffPanel({ sessionId, defaultHarness }: Props) {
           />
         </label>
         <button type="button" className="btn-primary" disabled={loading} onClick={() => void onHandoff()}>
-          {loading ? "Building…" : "Generate handoff"}
+          {loading ? "正在整理上下文…" : "生成接续包"}
         </button>
       </div>
       {error && <p className="handoff-error">{error}</p>}
@@ -67,7 +67,7 @@ export function HandoffPanel({ sessionId, defaultHarness }: Props) {
           <p>{resume.summary}</p>
           <div className="handoff-actions">
             <button type="button" className="btn-ghost" onClick={downloadJson}>
-              Download JSON
+              下载 JSON
             </button>
           </div>
           <h4>Claude Code</h4>
