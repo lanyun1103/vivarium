@@ -1,125 +1,99 @@
 # Vivarium / 活体台
 
-**Harness-agnostic Agent lifecycle + chat observability.** Self-hosted. Cute UI. Plugin system inspired by DeepSeek Harness — *everything is a plugin*.
+**A local companion for your coding agents.** Keep using Claude Code, Codex and your existing tools; see their sessions together as a small living world or a conventional list.
 
-Vivarium (活体台) collects `session.*` events from Claude Code, Grok Bot, Paseo, and other harnesses into **your** SQLite-backed API, then shows Agent cards, steps, transcript replay, and a **handoff** PoC in the web console.
+Vivarium collects lifecycle events into local SQLite and shows which sessions are working, paused, waiting for input or closed. Native hooks work independently of Paseo and Magpie. No model API key or provider reconfiguration is required.
 
-> **Open source:** [Apache-2.0](LICENSE) · Docs below · Milestones tracked in [roadmap](docs/roadmap.md).  
-> **Merge status:** Features land via stacked PRs (`M0`→`M5`); if you clone `main` before all PRs merge, check open PRs on [GitHub](https://github.com/lanyun1103/vivarium/pulls) for the latest adapters/plugins/handoff.
+[Apache-2.0](LICENSE) · [Native setup and compatibility](docs/native-integrations.md) · [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)
 
-## Quick start
+## Start from source
 
-**Requirements:** Node.js 20+, [pnpm](https://pnpm.io) 9+
+Node.js 20+ and pnpm 9.15.0:
 
-```bash
+```sh
 git clone https://github.com/lanyun1103/vivarium.git
 cd vivarium
 pnpm install
+pnpm build
+pnpm start
+```
+
+Open **http://127.0.0.1:8787**. One process serves the API, live updates and built UI. Data defaults to `~/.vivarium`; Ctrl-C stops the companion without stopping your AI tools.
+
+## Connect your tools
+
+In another terminal in the installation directory:
+
+```sh
+# Preview the configuration patch, then apply it
+node scripts/vivarium.mjs connect claude-code
+node scripts/vivarium.mjs connect claude-code --apply
+
+# Codex is also supported through its native local hooks
+node scripts/vivarium.mjs connect codex
+node scripts/vivarium.mjs connect codex --apply
+```
+
+Restart Claude Code after setup. For Codex, review and trust the hooks in **`/hooks`**. Start a normal conversation; its next activity appears under its project. Add `--project /path/to/project` for project-only installation. Installation preserves other settings and creates a backup. Default observation records metadata plus a session name (the host's title or thread name, else the first prompt, 80 characters), not other prompts, tool arguments or transcripts.
+
+```sh
+node scripts/vivarium.mjs doctor
+node scripts/vivarium.mjs disconnect claude-code --apply
+```
+
+Use the same scope and data directory when disconnecting. Do not enable the legacy Claude transcript adapter alongside the new native emitter. Supported hosts, privacy, offline queues and limitations: [native integrations](docs/native-integrations.md).
+
+## Sources and capabilities
+
+| Source | Observation | Optional interaction |
+| --- | --- | --- |
+| Claude Code | Native local lifecycle hooks | Reply/approve in the original tool |
+| Codex | Native local lifecycle hooks | Reply/approve in the original tool; App Server integration is future work |
+| Paseo | Explicit connection, recent conversation and state | Reply and respond to supported requests through a verified binding |
+| Magpie | Explicit read-only local usage summary | No inferred session lifecycle or control |
+| Custom adapters | Validated `/v1/events` protocol | Observation alone never grants control |
+
+A fresh install starts with Inbox. Native sessions create project groups from exact working-directory identity; same-named directories remain distinct. Existing groups and databases are preserved. Personal sample policies are optional: `node scripts/vivarium.mjs examples --apply`.
+
+## A little world for your sessions
+
+Zoo World shows one row per project group and one animal per session. Running sessions move, paused sessions rest, and explicit pending input is marked. Quiet telemetry never implies approval is needed. Empty groups do not invent animals. Animation can be paused and respects reduced-motion preferences.
+
+![Zoo World with explicitly labelled demo sessions](docs/assets/zoo-world.png)
+
+The screenshot contains optional example groups, not the default installation. Scene/theme packs are declarative visual plugins, separate from source connectors. Local archive hides a session without stopping the original tool. Handoff exports a manual context package; it does not automatically launch another agent.
+
+## Portable distribution
+
+Maintainers can build a self-contained archive:
+
+```sh
+pnpm package:release
+```
+
+Extract the generated archive into a permanent directory and run `node scripts/vivarium.mjs start`; no source checkout or pnpm is needed. Archives include the native SQLite dependency and are specific to OS, architecture and Node ABI. This branch's build tooling does not imply that a public release, signed desktop installer or npm package has been published.
+
+## Development and documentation
+
+```sh
 pnpm typecheck
-```
-
-**Terminal A — API** (SQLite at `./data/vivarium.db` by default):
-
-```bash
+pnpm test
+pnpm validate
+pnpm smoke:api
+# Optional two-process development mode
 pnpm dev:api
-# http://127.0.0.1:8787/health
-```
-
-**Terminal B — web console:**
-
-```bash
 pnpm dev:web
-# http://127.0.0.1:5173
 ```
-
-**Seed demo sessions** (no harness install required):
-
-```bash
-pnpm dry-run:claude
-pnpm dry-run:grok
-pnpm dry-run:paseo
-```
-
-Optional env: `VIVARIUM_DB_PATH`, `VIVARIUM_TOKEN` ([.env.example](.env.example)); web: [packages/web/.env.example](packages/web/.env.example).
-
-## Architecture (one line)
-
-**Adapters** POST validated events → **light router** picks a product line (or 待分拣) → **API/SQLite** → **web UI** opens on those lines. A separate **brain** summarizes a line and suggests reassign / nudge / summary / handoff. It does not replace the model inside the harness.
-
-```
-adapters/*  ──POST /v1/events──►  packages/api (SQLite)  ◄──GET──  packages/web
-plugins/*   ──manifest/slots───►  CSS + semantic emoji in web
-```
-
-Details: [docs/architecture.md](docs/architecture.md) · [docs/storage.md](docs/storage.md) · [docs/event-schema.md](docs/event-schema.md)
-
-## Documentation
 
 | Topic | Guide |
-|--------|--------|
-| **Adapters** (Claude, Grok, Paseo) | [docs/adapters.md](docs/adapters.md) |
-| **Plugins / skins** | [docs/plugins.md](docs/plugins.md) |
-| **Handoff** (换马) | [docs/handoff.md](docs/handoff.md) |
-| **Roadmap** | [docs/roadmap.md](docs/roadmap.md) |
-| **Product lines, router, brain** | [docs/routing.md](docs/routing.md) |
+| --- | --- |
+| Setup, uninstall, privacy and compatibility | [Native integrations](docs/native-integrations.md) |
+| Event adapters and protocol | [Adapters](docs/adapters.md), [Event schema](docs/event-schema.md) |
+| Architecture and persistence | [Architecture](docs/architecture.md), [Storage](docs/storage.md) |
+| Project routing and optional summaries | [Routing](docs/routing.md) |
+| Paseo connection/control | [Session control](docs/session-control.md) |
+| Themes and scenes | [Plugins](docs/plugins.md) |
+| Manual context handoff | [Handoff](docs/handoff.md) |
+| Contribution and security | [Contributing](CONTRIBUTING.md), [Security](SECURITY.md) |
 
-## Why
-
-| Problem | Vivarium direction |
-|--------|---------------------|
-| Each harness has its own logs and UI | Unified event schema + one dashboard |
-| Switching tools loses context | [Handoff](docs/handoff.md) packages + `session.handoff` |
-| Branding is ad hoc | [Plugin](docs/plugins.md) themes + semantic emoji keys |
-
-## Adapters at a glance
-
-| Harness | Dry-run | Doc |
-|---------|---------|-----|
-| Claude Code | `pnpm dry-run:claude` | [adapters/claude-code](adapters/claude-code/README.md) |
-| Grok Bot | `pnpm dry-run:grok` | [adapters/grok-bot](adapters/grok-bot/README.md) |
-| Paseo | `pnpm dry-run:paseo` | [adapters/paseo](adapters/paseo/README.md) |
-
-## Plugins & handoff in the UI
-
-- **Skins:** web top bar → **Skin** → Example Pastel / Mint Pop ([docs/plugins.md](docs/plugins.md))
-- **Handoff:** open a session → **换马 / Handoff** → download JSON ([docs/handoff.md](docs/handoff.md))
-
-## Product lines (M7)
-
-The home screen is product lines (天眼, 公司, 待分拣, …), not every session at once. Open a line for its sessions, steps, and transcript. **全部会话** is the flat list.
-
-```bash
-# ambiguous harness id → inbox / 待分拣
-curl -s http://127.0.0.1:8787/v1/events -H 'content-type: application/json' \
-  -d '{"events":[{"type":"session.start","session_id":"demo-inbox","agent_id":"claude-code:demo","harness":"claude-code","model":"fixture","cwd":"~/src/app","task":"look around","host":"local"}]}'
-
-# #tag → 天眼, even if the adapter still sends a harness-scoped id
-curl -s http://127.0.0.1:8787/v1/events -H 'content-type: application/json' \
-  -d '{"events":[{"type":"session.start","session_id":"demo-ty","agent_id":"claude-code:demo","harness":"claude-code","model":"fixture","cwd":"~/src/app","task":"排查告警 #天眼","host":"local"}]}'
-
-# progress text + suggestions (nothing is emailed or posted)
-curl -s http://127.0.0.1:8787/v1/brain/suggest -H 'content-type: application/json' \
-  -d '{"agent_id":"tianyan"}'
-```
-
-Rules run first. `VIVARIUM_LIGHT_MODEL=stub` adds a deterministic fake (`llm:company` in the path). A real HTTP model is optional and off without both `VIVARIUM_LIGHT_MODEL_URL` and `VIVARIUM_LIGHT_MODEL_API_KEY`. Details: [docs/routing.md](docs/routing.md).
-
-## Verify / smoke
-
-```bash
-pnpm smoke:api
-pnpm smoke:handoff
-```
-
-## Contributing & security
-
-- [CONTRIBUTING.md](CONTRIBUTING.md) — local dev, new plugins, new adapters  
-- [SECURITY.md](SECURITY.md) — tokens, secrets in events, reporting issues  
-
-## Privacy
-
-Do **not** send API keys or credentials in events. Redact paths where possible (`$HOME` → `~`). See [event schema — redaction](docs/event-schema.md).
-
-## License
-
-[Apache License 2.0](LICENSE) — Copyright Vivarium Contributors
+Keep credentials and real conversation data out of events and Git. The native adapter is metadata-only; legacy/custom adapters can collect more and have their own configuration. See [.env.example](.env.example) for optional service settings.

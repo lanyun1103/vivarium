@@ -1,0 +1,11 @@
+{
+  "id": "org.vivarium.zoo-world",
+  "version": "0.1.0",
+  "name": "漫游动物园",
+  "provides": ["theme", "scene"],
+  "slots": {
+    "theme.default": "./theme.json",
+    "scene.world": "./scene.json"
+  },
+  "vivarium": ">=0.3.6"
+}

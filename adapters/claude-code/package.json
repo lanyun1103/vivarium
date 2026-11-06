@@ -8,7 +8,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dry-run": "tsx tools/dry-run.ts",
     "post-events": "tsx tools/post-events.ts",
-    "test:transcript": "tsx tools/test-parse-transcript.ts"
+    "test:transcript": "tsx tools/test-parse-transcript.ts",
+    "test:hooks": "tsx tools/test-hooks.ts"
   },
   "dependencies": {
     "@vivarium/schema": "workspace:*",

@@ -3,12 +3,14 @@
 set +e
 set -u
 
+VIVARIUM_ADAPTER_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
 vivarium_adapter_root() {
-  cd "$(dirname "${BASH_SOURCE[1]}")" && pwd
+  printf '%s\n' "${VIVARIUM_ADAPTER_ROOT}"
 }
 
 vivarium_repo_root() {
-  cd "$(vivarium_adapter_root)/../.." && pwd
+  (cd "$(vivarium_adapter_root)/../.." && pwd)
 }
 
 vivarium_tsx() {
@@ -39,11 +41,10 @@ vivarium_run_hook() {
   local hook_name="${1:?hook name}"
   local tsx_bin
   tsx_bin="$(vivarium_tsx)" || {
-    echo "[vivarium] tsx not found; run pnpm install in vivarium repo" >&2
     return 0
   }
   local adapter
   adapter="$(vivarium_adapter_root)"
-  "${tsx_bin}" "${adapter}/tools/hook-run.ts" "${hook_name}"
+  "${tsx_bin}" "${adapter}/tools/hook-run.ts" "${hook_name}" >/dev/null 2>&1
   return 0
 }

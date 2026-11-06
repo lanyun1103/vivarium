@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { BUILTIN_LINES, INBOX_AGENT_ID, policyJson } from "./lines.js";
+import { BUILTIN_LINES, INBOX_AGENT_ID, policyJson, type BuiltinLine } from "./lines.js";
 
 const V1_SQL = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -47,7 +47,7 @@ function addColumn(db: Database.Database, table: string, column: string, ddl: st
   db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
 }
 
-export function ensureBuiltinAgents(db: Database.Database, now = new Date().toISOString()): void {
+export function ensureBuiltinAgents(db: Database.Database, now = new Date().toISOString(), lines: BuiltinLine[] = BUILTIN_LINES): void {
   const stmt = db.prepare(`
     INSERT OR IGNORE INTO agents (
       agent_id, display_name, line, avatar, archived, description, policy_json, created_at, updated_at
@@ -55,7 +55,7 @@ export function ensureBuiltinAgents(db: Database.Database, now = new Date().toIS
       @agent_id, @display_name, @line, @avatar, 0, @description, @policy_json, @created_at, @updated_at
     )
   `);
-  for (const line of BUILTIN_LINES) {
+  for (const line of lines) {
     stmt.run({
       agent_id: line.agent_id,
       display_name: line.display_name,
@@ -69,7 +69,7 @@ export function ensureBuiltinAgents(db: Database.Database, now = new Date().toIS
   }
 }
 
-function applyV2(db: Database.Database): void {
+function applyV2(db: Database.Database, seeds: BuiltinLine[]): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS agents (
       agent_id TEXT PRIMARY KEY,
@@ -88,11 +88,11 @@ function applyV2(db: Database.Database): void {
   addColumn(db, "sessions", "route_source", "TEXT");
   addColumn(db, "sessions", "route_reason", "TEXT");
   addColumn(db, "sessions", "agent_locked", "INTEGER NOT NULL DEFAULT 0");
-  ensureBuiltinAgents(db);
+  ensureBuiltinAgents(db, undefined, seeds);
+  db.exec(`UPDATE sessions SET reported_agent_id = COALESCE(reported_agent_id, agent_id)`);
   db.prepare(`
     UPDATE sessions
     SET
-      reported_agent_id = COALESCE(reported_agent_id, agent_id),
       agent_id = ?,
       route_source = 'migrate',
       route_confidence = 0,
@@ -102,14 +102,71 @@ function applyV2(db: Database.Database): void {
   `).run(INBOX_AGENT_ID);
 }
 
-/** Additive migrations. v1 = events/sessions, v2 = product-line agents. */
-export function migrate(db: Database.Database): void {
+function applyV3(db: Database.Database): void {
+  // A quiet legacy session is not evidence of a pause or a need for input.
+  addColumn(db, "sessions", "runtime_state", "TEXT CHECK (runtime_state IN ('running', 'paused', 'waiting_input'))");
+  addColumn(db, "sessions", "state_reason", "TEXT");
+  addColumn(db, "sessions", "state_updated_at", "TEXT");
+}
+
+/** Additive migrations. v1 = events/sessions, v2 = product lines, v3 = explicit state. */
+export function migrate(db: Database.Database, seeds: BuiltinLine[] = BUILTIN_LINES): void {
   db.exec(V1_SQL);
   if (currentVersion(db) < 1) {
     db.prepare("INSERT INTO schema_migrations (version) VALUES (1)").run();
   }
   if (currentVersion(db) < 2) {
-    applyV2(db);
+    applyV2(db, seeds);
     db.prepare("INSERT INTO schema_migrations (version) VALUES (2)").run();
   }
+  if (currentVersion(db) < 3) {
+    db.transaction(() => {
+      applyV3(db);
+      db.prepare("INSERT INTO schema_migrations (version) VALUES (3)").run();
+    })();
+  }
+  if (currentVersion(db) < 4) {
+    db.transaction(() => {
+      addColumn(db, "sessions", "archived_at", "TEXT");
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS session_connections (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(session_id),
+          remote_id TEXT NOT NULL UNIQUE,
+          snapshot TEXT,
+          synced_at TEXT,
+          error TEXT
+        );
+        CREATE TABLE IF NOT EXISTS session_commands (
+          command_id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          fingerprint TEXT NOT NULL,
+          status TEXT NOT NULL,
+          detail TEXT,
+          created_at TEXT NOT NULL
+        );
+      `);
+      db.prepare("INSERT INTO schema_migrations (version) VALUES (4)").run();
+    })();
+  }
+  if (currentVersion(db) < 5) {
+    db.transaction(() => {
+      addColumn(db, "events", "event_id", "TEXT");
+      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_identity ON events(event_id) WHERE event_id IS NOT NULL");
+      // v4 connections were exclusively verified Paseo bindings.
+      db.exec(`
+        ALTER TABLE session_connections RENAME TO session_connections_v4;
+        CREATE TABLE session_connections (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(session_id),
+          connector_id TEXT NOT NULL,
+          remote_id TEXT NOT NULL,
+          snapshot TEXT, synced_at TEXT, error TEXT,
+          UNIQUE(connector_id, remote_id)
+        );
+        INSERT INTO session_connections SELECT session_id, 'paseo', remote_id, snapshot, synced_at, error FROM session_connections_v4;
+        DROP TABLE session_connections_v4;
+      `);
+      db.prepare("INSERT INTO schema_migrations (version) VALUES (5)").run();
+    })();
+  }
+
 }

@@ -27,6 +27,23 @@ Marks the beginning of an Agent run.
 | `task` | string | Human-readable task summary |
 | `host` | string | Machine or environment label |
 
+## `session.state`
+
+Explicit harness runtime state. This is the signal for movement, pause, and human-input markers in scene plugins.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `state` | `running` \| `paused` \| `waiting_input` | Running resumes movement; paused stops; waiting_input stops with an input marker |
+| `reason` | string? | Optional human-readable explanation, for example a requested approval |
+
+```json
+{ "type": "session.state", "session_id": "run-1", "state": "waiting_input", "reason": "Approve the next step" }
+```
+
+A new `session.start` initializes `running`. Repeated starts only refresh metadata and preserve an existing explicit state. Heartbeats, logs, turns, handoffs, and step updates never clear a pause or input request: emit `session.state` with `running` when execution resumes. State may arrive before session.start and is preserved when metadata arrives later.
+
+`session.end` is authoritative and clears runtime state; later state or repeated start events cannot reopen that session id. Start a new session id for a new run. Older records without an explicit state remain unknown; elapsed time or heartbeat traffic does not establish that human input is required. State events use normalized event timestamps: older state updates are retained in history but cannot overwrite a newer state. Equal timestamps use ingestion order. Missing or malformed times fall back to server receive time; event payloads remain unchanged.
+
 ## `session.turn`
 
 One chat message in the transcript.
@@ -63,7 +80,7 @@ Structured log line for the session timeline.
 
 ## `session.heartbeat`
 
-Liveness and optional metrics while the Agent is running.
+Liveness and optional metrics. A heartbeat can also arrive while a session is paused or waiting for input; it does not change explicit runtime state.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -89,7 +106,7 @@ See `examples/handoff-package.json` for a portable snapshot shape.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `outcome` | `success` \| `failed` \| `cancelled` | Final status |
+| `outcome` | `success` \| `failed` \| `cancelled` \| `unknown` | Final status |
 | `summary` | string? | Optional closing summary |
 
 ## Redaction
@@ -98,3 +115,12 @@ Adapters **must not** emit secrets. For paths, prefer:
 
 - Strip known secret env vars from `task` and `content`.
 - Replace `$HOME` or `/Users/*` with `~` in `cwd` when posting to a shared server.
+
+
+## Native collection additions (v5 storage)
+
+All events may carry `event_id` (1–200 characters). A non-null ID is globally unique within a Vivarium database; retries use the same ID, unrelated events must use new IDs. Missing IDs retain legacy append-only behavior.
+
+`session.start` may include `project: { key: string, name: string }` (key 1–200, name 1–80). Native emitters send an opaque hash of installation + exact cwd. The API creates a stable project group and uses it as an explicit routing hint, preserving the raw event and reported hint.
+
+`session.end.outcome = "unknown"` means the host reports session closure without a task result. A response Stop is `session.state = paused`, never an assumed success. Native emitters are metadata-only; existing transcript event contracts remain available to opt-in/custom adapters.

@@ -1,6 +1,9 @@
 # Paseo adapter
 
-Maps a **Paseo agent run** snapshot into Vivarium `session.*` events. Live daemon wiring uses a documented HTTP contract; **M4 ships mock/dry-run** until real Paseo API credentials and paths are confirmed.
+Two integration paths are available:
+
+- **Real AI connection:** choose **连接 AI** in Vivarium. The server uses `bridge.mjs` and the installed Paseo client to discover agents, read real conversation, send replies, and answer questions/permissions. Verified against Windows Paseo 0.11.4. Setup and limitations: [Session control](../../docs/session-control.md).
+- **Legacy M4 fixtures:** the commands below map mock run snapshots to `session.*` events. Their hypothetical HTTP polling contract is retained for fixtures/custom bridges; it is not the real Paseo daemon API.
 
 ## Environment
 

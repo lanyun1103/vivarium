@@ -1,5 +1,8 @@
 # Claude Code adapter (M2 PoC)
 
+> For new installations use the metadata-only [native setup](../../docs/native-integrations.md). This directory is the legacy, optional transcript-capable HTTP adapter. Do not install both adapters for the same sessions.
+
+
 Report Vivarium [`session.*`](../../docs/event-schema.md) events from [Claude Code](https://code.claude.com/docs/en/hooks) hooks into your self-hosted API (SQLite from M1).
 
 ## What you get
@@ -8,16 +11,21 @@ Report Vivarium [`session.*`](../../docs/event-schema.md) events from [Claude Co
 |------|-----------------|-------|
 | **SessionStart** | `session.start`, `session.log` | Uses hook JSON (`session_id`, `model`, `session_title`, `cwd`) |
 | **SessionEnd** | `session.end` | Maps Claude `reason` → outcome |
-| **UserPromptSubmit** *(optional, async)* | `session.turn` (`role: user`) | Redacted + truncated prompts |
-| **Stop** *(optional, async)* | `session.turn` (`role: assistant`) | Uses `last_assistant_message` only |
+| **UserPromptSubmit** | `session.state` (`running`), `session.turn` (`role: user`) | Redacted + truncated prompts |
+| **Stop** | `session.turn` (`role: assistant`), `session.state` (`paused`) | A completed response is paused, not a request for human help |
+| **Notification** *(opt-in)* | `session.state` (`waiting_input`) | Only exact `notification_type: permission_prompt` |
+| **PostToolUse / PostToolUseFailure** *(opt-in)* | `session.state` (`running`) | Resumes status once the tool result arrives |
 
 Hooks **always exit 0** and **fail soft** if Vivarium is down — your Claude session must never break.
+
+State hooks run synchronously so an old background `Stop` process cannot start after a newer prompt and overwrite its running state. Ingest has a one-second network deadline; state hook commands have a three-second overall timeout including Node startup. A missed report is dropped silently. Reinstalling replaces previous async Vivarium entries while preserving other integrations.
 
 ## Limitations (read before prod use)
 
 - **Transcript JSONL (M3.5)**: on **SessionEnd**, we best-effort parse `transcript_path` JSONL (`VIVARIUM_TRANSCRIPT_MAX_LINES`, default 400). May **duplicate** turns already sent via UserPromptSubmit/Stop.
 - **Partial coverage**: tool blocks become `[tool:name]` text; no full argument payloads. Missing file → hooks-only transcript.
 - **Stop hook skips** when `stop_hook_active` is true (continuations).
+- Permission telemetry is optional and incomplete: `permission_prompt` usually fires after about six seconds without typing. It is absent when permission is resolved sooner. After approval, the display resumes at the tool result (or the next prompt), so a long approved tool can temporarily retain the waiting marker. A manual denial clears it at the next lifecycle signal, usually `Stop`. Ordinary `idle_prompt` reminders are ignored. These semantics follow the [official Notification reference](https://code.claude.com/docs/en/hooks#notification) and [PostToolUse reference](https://code.claude.com/docs/en/hooks#posttooluse), verified 2026-11-01.
 - Requires **Node + tsx** from the Vivarium repo (`pnpm install` once at repo root).
 - Set `VIVARIUM_SKIP_TRANSCRIPT=1` to disable JSONL ingest.
 
@@ -38,7 +46,9 @@ Optional auth: set `VIVARIUM_TOKEN` on the API and in `.claude/vivarium.env`.
 From your **project** directory (where you run Claude Code):
 
 ```bash
-/path/to/vivarium/adapters/claude-code/install.sh --project "$(pwd)"
+bash /path/to/vivarium/adapters/claude-code/install.sh --project "$(pwd)"
+# Optional permission-wait telemetry (also installs tool-result hooks):
+bash /path/to/vivarium/adapters/claude-code/install.sh --project "$(pwd)" --with-permissions
 ```
 
 This writes:
@@ -48,7 +58,7 @@ This writes:
 | `.claude/vivarium.env` | `VIVARIUM_URL`, optional `VIVARIUM_TOKEN` (gitignore this file) |
 | `.claude/vivarium.env.example` | Safe template to commit |
 | `.claude/hooks/vivarium/*.sh` | Wrappers → Vivarium adapter scripts |
-| `.claude/settings.local.json` | Merged `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `Stop` hooks |
+| `.claude/settings.local.json` | Merged `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `Stop` hooks; opt-in permission hooks |
 
 Edit `.claude/vivarium.env`:
 
@@ -62,6 +72,8 @@ Restart Claude Code in that project. Run `/hooks` inside Claude Code to confirm 
 ### Manual settings (if you skip `install.sh`)
 
 Use [`templates/settings.local.fragment.json`](./templates/settings.local.fragment.json). Hook commands must be executable and point at `.claude/hooks/vivarium/…` wrappers (or absolute paths to this adapter).
+
+Optionally also merge [`templates/settings.permissions.fragment.json`](./templates/settings.permissions.fragment.json). The installer preserves other integrations' hooks and avoids adding identical entries on reinstall. These telemetry hooks emit no stdout or permission decision; they never approve or reject tools.
 
 Official hook names: **`SessionStart`**, **`SessionEnd`**, **`UserPromptSubmit`**, **`Stop`** — there is no `SessionStop` event.
 
@@ -96,6 +108,14 @@ pnpm dry-run:claude
 # or from repo root:
 pnpm --filter @vivarium/adapter-claude-code dry-run
 ```
+
+Deterministic lifecycle fixtures without a live server or Claude Code:
+
+```bash
+pnpm --filter @vivarium/adapter-claude-code test:hooks
+```
+
+This checks running/paused/waiting transitions, continuation filtering, input without turn text, non-permission notifications, schema validation, and silent fail-soft subprocesses.
 
 Query:
 

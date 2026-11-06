@@ -12,3 +12,4 @@ data/
 *.db
 packages/web/public/plugins/
 *.sqlite
+releases/

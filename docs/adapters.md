@@ -1,6 +1,8 @@
 # Adapters
 
-Harness-specific shims that POST Vivarium **`session.*`** events to the ingest API. All adapters share:
+The recommended Claude Code / Codex setup is the metadata-only [native integration](native-integrations.md): local queue, no model configuration changes, reversible CLI setup. It does not use `VIVARIUM_URL` or an HTTP token.
+
+The remaining sections document the **legacy/custom HTTP adapters**. Do not install the legacy Claude adapter alongside the native emitter. These are harness-specific shims that POST Vivarium **`session.*`** events to the ingest API. All adapters share:
 
 | Variable | Description |
 |----------|-------------|
@@ -13,9 +15,9 @@ Schema: [@vivarium/schema](../packages/schema) · HTTP: `POST /v1/events`
 
 | Harness | Package | Integration style | Dry-run |
 |---------|---------|-------------------|---------|
-| **Claude Code** | [adapters/claude-code](../adapters/claude-code) | SessionStart/End hooks (fail-soft) | `pnpm dry-run:claude` |
+| **Claude Code** | [adapters/claude-code](../adapters/claude-code) | Session/turn state hooks; opt-in permission notifications (fail-soft) | `pnpm dry-run:claude` |
 | **Grok Bot** | [adapters/grok-bot](../adapters/grok-bot) | CLI `report` subcommands from bot routines | `pnpm dry-run:grok` |
-| **Paseo** | [adapters/paseo](../adapters/paseo) | Map daemon run snapshot → events; optional poll | `pnpm dry-run:paseo` |
+| **Paseo** | [adapters/paseo](../adapters/paseo) | Real local client bridge for conversation/control; legacy snapshot fixtures | `pnpm dry-run:paseo` |
 
 ## Quick demo (web UI)
 
@@ -32,6 +34,8 @@ Open http://127.0.0.1:5173. The home is **product lines**, not a flat session du
 ## Claude Code
 
 Hook-based; installs into `.claude/settings.local.json`. See [adapters/claude-code/README.md](../adapters/claude-code/README.md).
+
+`UserPromptSubmit` reports `running`, `Stop` reports `paused`, and `SessionEnd` remains terminal. Optional `install.sh --with-permissions` reports `waiting_input` only for explicit permission notifications and resumes at a tool result. Ordinary response completion and idle reminders never imply human intervention. Run `pnpm --filter @vivarium/adapter-claude-code test:hooks` for deterministic fixtures without a live server.
 
 ## Grok Bot / Temporal-style agents
 
@@ -52,9 +56,9 @@ Details: [adapters/grok-bot/README.md](../adapters/grok-bot/README.md).
 
 1. **Dry-run / CI**: `pnpm dry-run:paseo` (mock snapshot).
 2. **Fixture file**: `pnpm --filter @vivarium/adapter-paseo ingest --file fixtures/mock-run.json`.
-3. **Live daemon** (when available): set `PASEO_DAEMON_URL`, `PASEO_RUN_ID`, optional `PASEO_DAEMON_TOKEN`, run `pnpm --filter @vivarium/adapter-paseo poll`.
+3. **Real AI connection**: use **连接 AI** in the sidebar. The server uses the installed Paseo client for exact agent binding, recent conversation, replies, and per-request question/permission responses. See [session-control.md](./session-control.md).
 
-The expected daemon JSON contract is documented in [adapters/paseo/README.md](../adapters/paseo/README.md). **M4 does not ship verified Paseo credentials or production endpoints** — adjust the poll client when official API docs are available.
+The older `poll` command still targets an illustrative `/v1/runs` contract; it is not used by the real connection. The live bridge uses existing local Paseo credentials and was verified on Windows Paseo 0.11.4.
 
 ## Privacy
 

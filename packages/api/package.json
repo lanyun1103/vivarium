@@ -10,7 +10,7 @@
     "dev": "node --watch --import tsx src/index.ts",
     "start": "node dist/index.js",
     "smoke": "node --import tsx src/smoke-persistence.ts",
-    "test": "node --import tsx --test src/m7.test.ts"
+    "test": "node --import tsx --test src/m7.test.ts src/control.test.ts src/paseo-installation.test.ts src/live.test.ts src/independent.test.ts src/collector.test.ts src/server.test.ts src/magpie.test.ts"
   },
   "dependencies": {
     "@vivarium/schema": "workspace:*",
@@ -24,5 +24,8 @@
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   },
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "files": [
+    "dist"
+  ]
 }

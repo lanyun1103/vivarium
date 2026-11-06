@@ -1,0 +1,14 @@
+{
+  "id": "zoo-world",
+  "colors": {
+    "bg": "#f7f7f0",
+    "card": "#ffffff",
+    "accent": "#345b42",
+    "accentSoft": "#e9eedb",
+    "text": "#25382c",
+    "muted": "#7a8377",
+    "ok": "#4c8056",
+    "warn": "#bf8245"
+  },
+  "radius": { "card": "22px", "chip": "10px" }
+}

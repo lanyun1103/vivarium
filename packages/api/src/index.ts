@@ -1,24 +1,12 @@
-import { serve } from "@hono/node-server";
 import { join } from "node:path";
-import { createApp } from "./app.js";
-import { createLightModelFromEnv } from "./router.js";
-import { openStore } from "./store.js";
+import { startServer } from "./server.js";
 
-const dbPath = process.env.VIVARIUM_DB_PATH ?? join(process.cwd(), "data", "vivarium.db");
-const store = openStore(dbPath, { classifier: createLightModelFromEnv() });
-const app = createApp(store);
-
-const port = Number(process.env.PORT ?? 8787);
-console.log(`Vivarium API listening on http://127.0.0.1:${port}`);
-console.log(`SQLite database: ${dbPath}`);
-
-process.on("SIGINT", () => {
-  store.close();
-  process.exit(0);
+// Developer API entry retains its existing cwd-relative DB path.
+const runtime = await startServer({
+  dataDir: process.env.VIVARIUM_HOME ?? join(process.cwd(), "data"),
+  dbPath: process.env.VIVARIUM_DB_PATH ?? join(process.cwd(), "data", "vivarium.db"),
+  port: Number(process.env.PORT ?? 8787),
+  hostname: process.env.VIVARIUM_HOSTNAME ?? "127.0.0.1",
 });
-process.on("SIGTERM", () => {
-  store.close();
-  process.exit(0);
-});
-
-serve({ fetch: app.fetch, port });
+console.log(`Vivarium API listening on http://${process.env.VIVARIUM_HOSTNAME ?? "127.0.0.1"}:${Number(process.env.PORT ?? 8787)}`);
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { void runtime.close().then(() => process.exit(0)); });

@@ -1,18 +1,20 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import Database from "better-sqlite3";
-import type { VivariumEvent } from "@vivarium/schema";
+import { parseEvent, sceneWorldSlot, type VivariumEvent } from "@vivarium/schema";
 import { createApp } from "./app.js";
-import { BUILTIN_LINES } from "./lines.js";
+import type { BuiltinLine } from "./lines.js";
+const BUILTIN_LINES = JSON.parse(readFileSync(new URL("../../../examples/product-lines.json", import.meta.url), "utf8")) as BuiltinLine[];
 import {
   DeterministicLightModel,
   HttpLightModel,
   NullLightModel,
   createLightModelFromEnv,
   routeSession,
+  type LightModelClassifier,
   type RouteCandidate,
 } from "./router.js";
 import { openStore, type EventStore } from "./store.js";
@@ -44,14 +46,34 @@ function start(partial: Partial<VivariumEvent> & { session_id: string; task: str
   } as VivariumEvent;
 }
 
-function tempStore(classifier = new DeterministicLightModel()): { store: EventStore; cleanup: () => void } {
+function tempStore(classifier: LightModelClassifier = new DeterministicLightModel()): { store: EventStore; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "vivarium-m7-"));
-  const store = openStore(join(dir, "t.db"), { classifier });
+  const store = openStore(join(dir, "t.db"), { classifier, seedAgents: BUILTIN_LINES });
   return { store, cleanup: () => { store.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
 describe("light router", () => {
   const lines = candidates();
+
+  it("leaves ambiguous tags, keywords and cwd hints in inbox regardless of candidate order", async () => {
+    const shared = ["alpha", "beta"].map((id): RouteCandidate => ({
+      agent_id: id, display_name: id, line: id, archived: false,
+      aliases: ["shared"], cwd_hints: ["shared"],
+    }));
+    for (const input of [{ task: "#shared" }, { task: "shared" }, { cwd: "/src/shared" }, { task: "#alpha #beta" }]) {
+      for (const order of [shared, [...shared].reverse()]) {
+        const result = await routeSession(input, order);
+        assert.equal(result.agent_id, "inbox");
+        assert.equal(result.source, "inbox");
+        assert.match(result.reason, /ambiguous.*alpha, beta/);
+      }
+    }
+    const repeated = await routeSession({ task: "#alpha #alpha" }, shared);
+    assert.equal(repeated.agent_id, "alpha");
+    const archived = shared.map((line) => ({ ...line, archived: line.agent_id === "alpha" }));
+    const active = await routeSession({ task: "#shared" }, archived);
+    assert.equal(active.agent_id, "beta");
+  });
 
   it("routes #tags and cwd and keywords before a harness-scoped id", async () => {
     const tagged = await routeSession(
@@ -164,6 +186,49 @@ describe("light router", () => {
 });
 
 describe("agents and ingest", () => {
+  it("checks archived targets again when delayed routing commits", async () => {
+    let finish!: (value: { agent_id: string; confidence: number; reason: string }) => void;
+    const decision = new Promise<{ agent_id: string; confidence: number; reason: string }>((resolve) => { finish = resolve; });
+    const { store, cleanup } = tempStore({ name: "deferred", classify: () => decision });
+    try {
+      const pending = store.insertEvents([
+        start({ session_id: "rule-before-await", task: "#company" }),
+        start({ session_id: "model-await", task: "unrelated task" }),
+      ]);
+      store.updateAgent("company", { archived: true });
+      finish({ agent_id: "company", confidence: 0.8, reason: "test" });
+      assert.equal(await pending, 2);
+      for (const id of ["rule-before-await", "model-await"]) {
+        const session = store.getSession(id)?.session;
+        assert.equal(session?.agent_id, "inbox");
+        assert.equal(session?.route_source, "inbox");
+        assert.match(session?.route_reason ?? "", /archived/);
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("preserves manual assignment while a delayed route is pending", async () => {
+    let finish!: (value: { agent_id: string; confidence: number; reason: string }) => void;
+    const decision = new Promise<{ agent_id: string; confidence: number; reason: string }>((resolve) => { finish = resolve; });
+    const { store, cleanup } = tempStore({ name: "deferred", classify: () => decision });
+    try {
+      await store.insertEvents([start({ session_id: "locked-await", task: "#tianyan" })]);
+      const pending = store.insertEvents([start({ session_id: "locked-await", task: "unrelated task" })]);
+      store.reassignSession("locked-await", "reverse");
+      store.updateAgent("reverse", { archived: true });
+      finish({ agent_id: "company", confidence: 0.8, reason: "test" });
+      await pending;
+      const session = store.getSession("locked-await")?.session;
+      assert.equal(session?.agent_id, "reverse");
+      assert.equal(session?.agent_locked, true);
+      assert.equal(session?.route_source, "brain");
+    } finally {
+      cleanup();
+    }
+  });
+
   it("migrates harness-scoped ids onto inbox and keeps real lines", () => {
     const dir = mkdtempSync(join(tmpdir(), "vivarium-m7-mig-"));
     const dbPath = join(dir, "old.db");
@@ -206,7 +271,7 @@ describe("agents and ingest", () => {
     ).run();
     db.close();
 
-    const store = openStore(dbPath);
+    const store = openStore(dbPath, { seedAgents: BUILTIN_LINES });
     try {
       const legacy = store.getSession("legacy");
       const kept = store.getSession("kept");
@@ -214,8 +279,14 @@ describe("agents and ingest", () => {
       assert.equal(legacy?.session.reported_agent_id, "claude-code:dry-run");
       assert.equal(legacy?.session.route_source, "migrate");
       assert.equal(kept?.session.agent_id, "tianyan");
+      assert.equal(kept?.session.reported_agent_id, "tianyan");
       const version = store.db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number };
-      assert.equal(version.v, 2);
+      assert.equal(version.v, 5);
+      for (const session of store.listSessions()) {
+        assert.equal(session.runtime_state, null);
+        assert.equal(session.state_reason, null);
+        assert.equal(session.state_updated_at, null);
+      }
       assert.ok(store.getAgent("inbox"));
     } finally {
       store.close();
@@ -313,6 +384,38 @@ describe("agents and ingest", () => {
 });
 
 describe("brain skeleton", () => {
+  it("clears failure warnings after the failed step recovers", async () => {
+    const { store, cleanup } = tempStore();
+    try {
+      const app = createApp(store);
+      await store.insertEvents([
+        start({ session_id: "retry", task: "#tianyan" }),
+        { type: "session.step", session_id: "retry", step_id: "check", title: "check", status: "failed" },
+      ]);
+      const suggest = async () => {
+        const response = await app.request("/v1/brain/suggest", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ session_id: "retry" }),
+        });
+        assert.equal(response.status, 200);
+        return await response.json() as { suggestions: Array<{ kind: string; text: string }> };
+      };
+      assert.ok((await suggest()).suggestions.some((item) => item.kind === "nudge" && item.text.includes("有失败步骤")));
+      await store.insertEvents([
+        { type: "session.step", session_id: "retry", step_id: "other", title: "other", status: "done" },
+      ]);
+      assert.ok((await suggest()).suggestions.some((item) => item.kind === "nudge" && item.text.includes("有失败步骤")));
+      await store.insertEvents([
+        { type: "session.step", session_id: "retry", step_id: "check", title: "check", status: "done" },
+      ]);
+      const recovered = (await suggest()).suggestions.filter((item) => item.kind === "nudge");
+      assert.equal(recovered.length, 1);
+      assert.equal(recovered[0]!.text.includes("有失败步骤"), false);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("summarizes with per-line policy and only suggests, until reassign is called", async () => {
     const { store, cleanup } = tempStore();
     try {
@@ -412,6 +515,168 @@ describe("brain skeleton", () => {
       assert.ok(detail.sessions.some((session) => session.session_id === "co"));
     } finally {
       cleanup();
+    }
+  });
+});
+
+
+describe("explicit session runtime state", () => {
+  it("validates the canonical state event and scene route assets", () => {
+    for (const state of ["running", "paused", "waiting_input"] as const) {
+      assert.equal(parseEvent({ type: "session.state", session_id: "run", state }).type, "session.state");
+    }
+    for (const state of ["waiting", "success", null, 1, undefined]) {
+      assert.throws(() => parseEvent({ type: "session.state", session_id: "run", state }));
+    }
+    assert.throws(() => parseEvent({ type: "session.state", session_id: "run", state: "paused", reason: 2 }));
+    const habitat = {
+      version: 1, name: "Zoo", background: "assets/field.svg",
+      characters: [{ id: "fox", name: "Fox", asset: "assets/fox.svg" }],
+      placements: [{ x: 50, y: 50 }],
+    };
+    assert.equal(sceneWorldSlot.parse(habitat).layout, undefined);
+    assert.equal(sceneWorldSlot.safeParse({ ...habitat, layout: "lanes" }).success, false);
+    const route = { start_asset: "assets/house.svg", finish_asset: "assets/warehouse.svg" };
+    assert.equal(sceneWorldSlot.parse({ ...habitat, layout: "lanes", route }).route?.start_asset, "assets/house.svg");
+    for (const invalid of ["../house.svg", "https://example.com/house.svg", "%2e%2e/house.svg"]) {
+      assert.equal(sceneWorldSlot.safeParse({ ...habitat, layout: "lanes", route: { ...route, start_asset: invalid } }).success, false);
+    }
+  });
+
+  it("keeps explicit waiting and paused states through ordinary activity and repeated starts", async () => {
+    const { store, cleanup } = tempStore();
+    try {
+      await store.insertEvents([start({ session_id: "wait", task: "#tianyan" })]);
+      assert.equal(store.getSession("wait")?.session.runtime_state, "running");
+      for (const state of ["waiting_input", "paused"] as const) {
+        const at = "2026-11-01T00:00:01Z";
+        await store.insertEvents([{ type: "session.state", session_id: "wait", at, state, reason: "review the plan" }]);
+        await store.insertEvents([
+          { type: "session.heartbeat", session_id: "wait", alive: true },
+          { type: "session.log", session_id: "wait", level: "info", message: "still alive" },
+          { type: "session.turn", session_id: "wait", role: "assistant", content: "waiting" },
+          { type: "session.step", session_id: "wait", step_id: "s1", title: "work", status: "running" },
+          start({ session_id: "wait", task: "#tianyan repeated metadata", at: "2026-11-01T00:00:02Z" }),
+        ]);
+        const session = store.listSessions().find((item) => item.session_id === "wait")!;
+        assert.equal(session.runtime_state, state);
+        assert.equal(session.state_reason, "review the plan");
+        assert.equal(session.state_updated_at, new Date(at).toISOString());
+      }
+      await store.insertEvents([{ type: "session.state", session_id: "wait", state: "running", at: "2026-11-01T00:00:03Z" }]);
+      const resumed = store.getSession("wait")!.session;
+      assert.equal(resumed.runtime_state, "running");
+      assert.equal(resumed.state_reason, null);
+      assert.equal(resumed.state_updated_at, "2026-11-01T00:00:03.000Z");
+    } finally { cleanup(); }
+  });
+
+  it("treats session.end as authoritative over later state and start events", async () => {
+    const { store, cleanup } = tempStore();
+    try {
+      for (const outcome of ["success", "failed", "cancelled"] as const) {
+        await store.insertEvents([
+          start({ session_id: outcome, task: "#tianyan" }),
+          { type: "session.state", session_id: outcome, state: "waiting_input", reason: "approval" },
+          { type: "session.end", session_id: outcome, outcome, at: "2026-11-01T00:00:05Z" },
+          { type: "session.state", session_id: outcome, state: "running", at: "2026-11-01T00:00:06Z" },
+          start({ session_id: outcome, task: "#tianyan retry", at: "2026-11-01T00:00:07Z" }),
+        ]);
+        const session = store.getSession(outcome)!.session;
+        assert.equal(session.outcome, outcome);
+        assert.equal(session.ended_at, "2026-11-01T00:00:05.000Z");
+        assert.equal(session.runtime_state, null);
+        assert.equal(session.state_reason, null);
+        assert.equal(session.state_updated_at, "2026-11-01T00:00:05.000Z");
+      }
+    } finally { cleanup(); }
+  });
+
+  it("preserves pre-start explicit state and leaves heartbeat-only sessions unknown", async () => {
+    const { store, cleanup } = tempStore();
+    try {
+      await store.insertEvents([
+        { type: "session.heartbeat", session_id: "unknown", alive: true },
+        { type: "session.state", session_id: "early", state: "waiting_input", reason: "credentials" },
+        start({ session_id: "early", task: "#tianyan" }),
+        { type: "session.heartbeat", session_id: "placeholder", alive: true },
+        start({ session_id: "placeholder", task: "#tianyan" }),
+      ]);
+      assert.equal(store.getSession("unknown")?.session.runtime_state, null);
+      assert.equal(store.getSession("early")?.session.runtime_state, "waiting_input");
+      assert.equal(store.getSession("early")?.session.state_reason, "credentials");
+      assert.equal(store.getSession("placeholder")?.session.runtime_state, "running");
+    } finally { cleanup(); }
+  });
+
+  it("ignores delayed states across UTC offsets without moving activity timestamps backward", async () => {
+    const { store, cleanup } = tempStore();
+    try {
+      await store.insertEvents([
+        start({ session_id: "ordered", task: "#tianyan" }),
+        { type: "session.state", session_id: "ordered", state: "running", at: "2026-11-01T02:00:00Z" },
+        { type: "session.state", session_id: "ordered", state: "paused", at: "2026-11-01T09:00:00+08:00" },
+      ]);
+      let session = store.getSession("ordered")!.session;
+      assert.equal(session.runtime_state, "running");
+      assert.equal(session.state_updated_at, "2026-11-01T02:00:00.000Z");
+      assert.equal(session.updated_at, "2026-11-01T02:00:00.000Z");
+      await store.insertEvents([
+        { type: "session.state", session_id: "ordered", state: "waiting_input", reason: "new approval", at: "2026-10-31T22:00:00-05:00" },
+        { type: "session.state", session_id: "ordered", state: "running", reason: "old tool result", at: "2026-11-01T02:30:00Z" },
+      ]);
+      session = store.getSession("ordered")!.session;
+      assert.equal(session.runtime_state, "waiting_input");
+      assert.equal(session.state_reason, "new approval");
+      assert.equal(session.state_updated_at, "2026-11-01T03:00:00.000Z");
+      assert.equal(session.updated_at, "2026-11-01T03:00:00.000Z");
+      await store.insertEvents([
+        { type: "session.log", session_id: "ordered", level: "info", message: "activity", at: "2026-11-01T05:00:00Z" },
+        { type: "session.state", session_id: "ordered", state: "running", at: "2026-11-01T03:00:00Z" },
+      ]);
+      session = store.getSession("ordered")!.session;
+      assert.equal(session.runtime_state, "running", "equal state timestamps use arrival order");
+      assert.equal(session.updated_at, "2026-11-01T05:00:00.000Z", "accepted state does not regress later activity");
+      const before = Date.now();
+      await store.insertEvents([{ type: "session.state", session_id: "ordered", state: "paused", at: "not-a-date" }]);
+      session = store.getSession("ordered")!.session;
+      assert.equal(session.runtime_state, "paused");
+      assert.ok(Date.parse(session.state_updated_at!) >= before);
+      assert.ok(Date.parse(session.state_updated_at!) <= Date.now());
+      const raw = store.db.prepare("SELECT payload FROM events WHERE type = 'session.state' ORDER BY id DESC LIMIT 1").get() as { payload: string };
+      assert.equal(JSON.parse(raw.payload).at, "not-a-date", "raw event payload remains original");
+    } finally { cleanup(); }
+  });
+
+  it("persists explicit state through restart and publishes it in HTTP summaries", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vivarium-state-"));
+    const path = join(dir, "state.db");
+    let store = openStore(path, { seedAgents: BUILTIN_LINES });
+    try {
+      await store.insertEvents([
+        start({ session_id: "persist", task: "#tianyan" }),
+        { type: "session.state", session_id: "persist", state: "waiting_input", reason: "approve deploy", at: "2026-11-01T00:00:01Z" },
+      ]);
+      store.close();
+      store = openStore(path);
+      const app = createApp(store);
+      for (const path of ["/v1/sessions", "/v1/agents/tianyan", "/v1/sessions/persist"]) {
+        const response = await app.request(path);
+        assert.equal(response.status, 200);
+        const body = await response.json() as { session?: { runtime_state: string; state_reason: string; state_updated_at: string }; sessions?: Array<{ runtime_state: string; state_reason: string; state_updated_at: string }> };
+        const session = body.session ?? body.sessions![0]!;
+        assert.equal(session.runtime_state, "waiting_input");
+        assert.equal(session.state_reason, "approve deploy");
+        assert.equal(session.state_updated_at, "2026-11-01T00:00:01.000Z");
+      }
+      const invalid = await app.request("/v1/events", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ events: [{ type: "session.state", session_id: "persist", state: "waiting" }] }),
+      });
+      assert.equal(invalid.status, 400);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

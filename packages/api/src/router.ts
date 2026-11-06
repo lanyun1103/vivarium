@@ -194,19 +194,27 @@ function containsTerm(haystack: string, term: string): boolean {
 
 function matchTag(task: string | null | undefined, candidates: RouteCandidate[]): Hit | null {
   if (!task) return null;
+  const matches: Hit[] = [];
   for (const token of tagTokens(task)) {
     const hits = candidates.filter((candidate) => termEquals(token, candidate));
-    const hit = hits.find((candidate) => !candidate.archived) ?? hits[0];
-    if (!hit) continue;
-    return {
+    const live = hits.filter((candidate) => !candidate.archived);
+    for (const hit of live.length ? live : hits) matches.push({
       agent_id: hit.agent_id,
       confidence: 0.96,
       source: "rule",
       reason: `task tag #${token} matches ${hit.agent_id}`,
       archived: hit.archived,
-    };
+    });
   }
-  return null;
+  return unambiguousHit(matches);
+}
+
+function unambiguousHit(hits: Hit[]): Hit | null {
+  const ids = [...new Set(hits.map((hit) => hit.agent_id))].sort();
+  if (ids.length > 1) {
+    return { agent_id: INBOX_AGENT_ID, confidence: 0, source: "inbox", reason: `ambiguous routing: ${ids.join(", ")}; left in inbox` };
+  }
+  return hits[0] ?? null;
 }
 
 function matchExplicit(reported: string | null | undefined, byId: Map<string, RouteCandidate>): Hit | null {
@@ -225,24 +233,26 @@ function matchExplicit(reported: string | null | undefined, byId: Map<string, Ro
 
 function matchKeyword(task: string | null | undefined, candidates: RouteCandidate[]): Hit | null {
   if (!task?.trim()) return null;
-  let best: { candidate: RouteCandidate; term: string } | null = null;
+  let bestLength = 0;
+  const matches: Hit[] = [];
   for (const candidate of candidates) {
     if (candidate.agent_id === INBOX_AGENT_ID || candidate.archived) continue;
     for (const term of candidateTerms(candidate)) {
       if (!containsTerm(task, term)) continue;
-      if (!best || term.trim().length > best.term.trim().length) {
-        best = { candidate, term: term.trim() };
-      }
+      const length = term.trim().length;
+      if (length < bestLength) continue;
+      if (length > bestLength) matches.length = 0;
+      bestLength = length;
+      matches.push({
+        agent_id: candidate.agent_id,
+        confidence: 0.82,
+        source: "rule",
+        reason: `task keyword "${term.trim()}" matches ${candidate.agent_id}`,
+        archived: candidate.archived,
+      });
     }
   }
-  if (!best) return null;
-  return {
-    agent_id: best.candidate.agent_id,
-    confidence: 0.82,
-    source: "rule",
-    reason: `task keyword "${best.term}" matches ${best.candidate.agent_id}`,
-    archived: best.candidate.archived,
-  };
+  return unambiguousHit(matches);
 }
 
 function pathSegments(cwd: string): string[] {
@@ -256,22 +266,23 @@ function matchCwd(cwd: string | null | undefined, candidates: RouteCandidate[]):
   if (!cwd?.trim()) return null;
   const segments = new Set(pathSegments(cwd));
   if (!segments.size) return null;
+  const matches: Hit[] = [];
   for (const candidate of candidates) {
     if (candidate.agent_id === INBOX_AGENT_ID || candidate.archived) continue;
     const hints = [candidate.agent_id, candidate.line, ...candidate.cwd_hints]
       .map((hint) => hint.trim().toLowerCase())
       .filter((hint) => hint.length >= 2 && !hint.includes(" "));
     if (hints.some((hint) => segments.has(hint))) {
-      return {
+      matches.push({
         agent_id: candidate.agent_id,
         confidence: 0.78,
         source: "rule",
         reason: `cwd segment matches ${candidate.agent_id}`,
         archived: false,
-      };
+      });
     }
   }
-  return null;
+  return unambiguousHit(matches);
 }
 
 function applyThreshold(hit: Hit, threshold: number): RouteDecision {

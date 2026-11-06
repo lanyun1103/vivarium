@@ -1,7 +1,7 @@
 {
   "name": "vivarium",
   "private": true,
-  "description": "Vivarium / 活体台 — harness-agnostic Agent lifecycle and chat observability",
+  "description": "Vivarium / \u6d3b\u4f53\u53f0 \u2014 harness-agnostic Agent lifecycle and chat observability",
   "scripts": {
     "build": "pnpm -r run build",
     "typecheck": "pnpm --filter @vivarium/schema build && pnpm --filter @vivarium/sdk build && pnpm -r run typecheck",
@@ -15,7 +15,11 @@
     "dry-run:paseo": "pnpm --filter @vivarium/adapter-paseo dry-run",
     "smoke:claude": "bash scripts/smoke-claude-adapter.sh",
     "smoke:handoff": "bash scripts/smoke-handoff.sh",
-    "test": "pnpm --filter @vivarium/api test"
+    "test": "pnpm --filter @vivarium/schema build && pnpm --filter @vivarium/sdk build && pnpm --filter @vivarium/api test && node --import tsx --test scripts/test-plugin-host.mts scripts/test-world-state.mts scripts/test-live-updates.mts && pnpm --filter @vivarium/adapter-claude-code test:hooks && node --test scripts/test-native-hooks.mjs",
+    "start": "node scripts/vivarium.mjs start",
+    "vivarium": "node scripts/vivarium.mjs",
+    "package:release": "pnpm build && node scripts/package-release.mjs",
+    "smoke:release": "node scripts/smoke-release.mjs"
   },
   "engines": {
     "node": ">=20"

@@ -24,6 +24,9 @@ Denormalized row per `session_id` for listing and card metadata. Updated from `s
 | `started_at` | first `session.start.at` |
 | `updated_at` | latest event time |
 | `ended_at`, `outcome`, `summary` | `session.end` |
+| `runtime_state` | Nullable `running`, `paused`, or `waiting_input`; initialized by a new `session.start`, changed by `session.state`, cleared by `session.end` |
+| `state_reason` | Optional reason from the latest effective `session.state`; cleared on resume without a reason or session end |
+| `state_updated_at` | Time of the last effective state transition or session end; ordinary traffic does not change it |
 
 ### `events`
 
@@ -54,7 +57,11 @@ One row per product line. Seeded lines include `inbox` (待分拣), `tianyan`, `
 
 ### `schema_migrations`
 
-Version tracker. `1` is the M1 event log. `2` adds product-line agents. Migrations only `ALTER` / add tables.
+Version tracker. `1` is the M1 event log. `2` adds product-line agents. `3` adds nullable runtime-state fields with an enum check. The v3 migration is transactional and leaves legacy session states `NULL` instead of guessing from old events. Migrations only `ALTER` / add tables.
+
+All session summary APIs return `runtime_state`, `state_reason`, and `state_updated_at`, including `GET /v1/sessions`, product-line detail, session detail, and reassignment responses. Ended sessions use their terminal outcome; their runtime state is `NULL`. Repeated starts, heartbeat traffic, logs, turns, and step events preserve explicit pauses and input requests. Restarting the API preserves these fields in the denormalized session row. Append-only state events retain the full history even when a late event cannot reopen a terminal session.
+
+The existing `running_count` on product-line summaries and `running` in Brain progress count unfinished sessions, including paused and waiting sessions. Consumers that need active movement must inspect each session's runtime state, with a recency fallback only for legacy unknown records.
 
 ## Query API
 
@@ -87,3 +94,17 @@ pnpm smoke:api
 ```
 
 Or manually: start API, `POST /v1/events`, stop process, restart, `GET /v1/sessions/:id`.
+
+
+## v4: local archive and explicit control bindings
+
+The additive v4 migration adds `sessions.archived_at`, `session_connections` (verified remote ID, latest snapshot, sync timestamp/error), and `session_commands` (unique command ID, session ID, fingerprint, delivery status, timestamp). Archive leaves events intact, survives telemetry/restarts, and is excluded from active line/Brain counts. Commands never auto-retry after ambiguous delivery. A remote binding can only be established through the explicit connection route, not ingest. See [Session control](./session-control.md).
+
+Session lists default to unarchived entries. `archived=1` selects only archived entries; `offset`/`limit` provide pagination and `has_more` identifies the next page. Existing `count` retains its legacy meaning (event count).
+
+
+## v5: independent sources and replay-safe collection
+
+Adds nullable `events.event_id` with a unique partial index. Events without IDs retain append-only legacy behavior; a repeated non-null ID is not projected a second time. The native collector deletes queue files only after ingestion commits.
+
+Rebuilds `session_connections` with `connector_id` and a compound unique key `(connector_id, remote_id)`. Existing v4 bindings are labelled `paseo`; verified bindings, snapshots and command receipts are retained. Telemetry cannot create a binding. Fresh initialization seeds only Inbox; example policies are opt-in and existing groups are never deleted. API field `agent_id` continues to represent the project/group.

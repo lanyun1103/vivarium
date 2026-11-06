@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "name": "动物园工作路线",
+  "description": "一行产品线，一只动物对应一个独立会话。",
+  "layout": "lanes",
+  "route": {
+    "start_asset": "./assets/cottage.svg",
+    "finish_asset": "./assets/warehouse.svg",
+    "start_label": "出发小屋",
+    "finish_label": "成果仓库"
+  },
+  "background": "./assets/zoo.svg",
+  "copy": {
+    "overview_label": "园区总览",
+    "headline": "每一段工作，都在路上。",
+    "tagline": "一行一个项目分组，一只动物一个会话。谁在跑、谁停下、谁需要你，一眼就知道。",
+    "note_label": "饲养员手记",
+    "note_title": "各忙各的，\n也一起向前。",
+    "note_text": "每个伙伴都有自己的节奏。点开它，就能看到真实的工作进展。"
+  },
+  "characters": [
+    { "id": "panda", "name": "熊猫", "asset": "./assets/panda.svg", "agent_id": "tianyan" },
+    { "id": "fox", "name": "狐狸", "asset": "./assets/fox.svg", "agent_id": "company" },
+    { "id": "capybara", "name": "水豚", "asset": "./assets/capybara.svg", "agent_id": "inbox" },
+    { "id": "rabbit", "name": "兔子", "asset": "./assets/rabbit.svg", "agent_id": "reverse" },
+    { "id": "penguin", "name": "企鹅", "asset": "./assets/penguin.svg", "agent_id": "feishu-monitor" },
+    { "id": "lion", "name": "狮子", "asset": "./assets/lion.svg", "agent_id": "grok-product" }
+  ],
+  "placements": [
+    { "x": 20, "y": 32 }, { "x": 50, "y": 32 }, { "x": 80, "y": 32 },
+    { "x": 20, "y": 68 }, { "x": 50, "y": 68 }, { "x": 80, "y": 68 }
+  ],
+  "motions": { "running": "walk", "stalled": "bob", "idle": "bob", "success": "bob" }
+}

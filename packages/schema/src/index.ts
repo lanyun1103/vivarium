@@ -9,6 +9,7 @@ export const isoDateTime = z.string().datetime({ offset: true }).or(z.string().m
 export const eventEnvelope = z.object({
   type: z.string(),
   session_id: sessionId,
+  event_id: z.string().min(1).max(200).optional(),
   at: isoDateTime.optional(),
 });
 
@@ -20,6 +21,7 @@ export const sessionStartEvent = eventEnvelope.extend({
   cwd: z.string(),
   task: z.string(),
   host: z.string(),
+  project: z.object({ key: z.string().min(1).max(200), name: z.string().min(1).max(80) }).optional(),
 });
 
 export const toolCall = z.object({
@@ -63,6 +65,16 @@ export const sessionHeartbeatEvent = eventEnvelope.extend({
   metrics: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
 });
 
+/** Explicit harness state; ordinary activity does not resume a session. */
+export const sessionRuntimeState = z.enum(["running", "paused", "waiting_input"]);
+export type SessionRuntimeState = z.infer<typeof sessionRuntimeState>;
+
+export const sessionStateEvent = eventEnvelope.extend({
+  type: z.literal("session.state"),
+  state: sessionRuntimeState,
+  reason: z.string().optional(),
+});
+
 export const sessionHandoffEvent = eventEnvelope.extend({
   type: z.literal("session.handoff"),
   from_harness: harnessId,
@@ -73,7 +85,7 @@ export const sessionHandoffEvent = eventEnvelope.extend({
 
 export const sessionEndEvent = eventEnvelope.extend({
   type: z.literal("session.end"),
-  outcome: z.enum(["success", "failed", "cancelled"]),
+  outcome: z.enum(["success", "failed", "cancelled", "unknown"]),
   summary: z.string().optional(),
 });
 
@@ -83,6 +95,7 @@ export const vivariumEvent = z.discriminatedUnion("type", [
   sessionStepEvent,
   sessionLogEvent,
   sessionHeartbeatEvent,
+  sessionStateEvent,
   sessionHandoffEvent,
   sessionEndEvent,
 ]);
@@ -131,7 +144,7 @@ export const handoffPackage = z.object({
 
 export type HandoffPackage = z.infer<typeof handoffPackage>;
 
-export const pluginProvides = z.enum(["theme", "emoji", "avatar", "adapter"]);
+export const pluginProvides = z.enum(["theme", "emoji", "avatar", "scene", "adapter"]);
 
 export const pluginManifest = z.object({
   id: z.string().min(1),
@@ -140,6 +153,10 @@ export const pluginManifest = z.object({
   provides: z.array(pluginProvides).min(1),
   slots: z.record(z.string()),
   vivarium: z.string().optional(),
+}).superRefine((manifest, ctx) => {
+  if (manifest.provides.includes("scene") !== Boolean(manifest.slots["scene.world"])) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "scene requires both provides: scene and a scene.world slot", path: ["slots", "scene.world"] });
+  }
 });
 
 export type PluginManifest = z.infer<typeof pluginManifest>;
@@ -198,6 +215,63 @@ export type ThemeSlot = z.infer<typeof themeSlot>;
 export const emojiMapSlot = z.record(z.string());
 
 export type EmojiMapSlot = z.infer<typeof emojiMapSlot>;
+
+/** Scene packs are declarative; files stay inside the trusted pack directory. */
+export const pluginAssetPath = z.string().min(1).refine((path) => {
+  let decoded: string;
+  try { decoded = decodeURIComponent(path); } catch { return false; }
+  return !/[\\\\:?#\u0000-\u001f]/.test(decoded) && !decoded.startsWith("/") &&
+    !decoded.split("/").includes("..");
+}, "asset path must be relative to the plugin directory");
+
+export const sceneMotion = z.enum(["bob", "walk", "none"]);
+
+export const sceneWorldSlot = z.object({
+  version: z.literal(1),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  background: pluginAssetPath,
+  layout: z.enum(["habitat", "lanes"]).optional(),
+  route: z.object({
+    start_asset: pluginAssetPath,
+    finish_asset: pluginAssetPath,
+    start_label: z.string().min(1).optional(),
+    finish_label: z.string().min(1).optional(),
+  }).optional(),
+  copy: z.object({
+    overview_label: z.string().min(1).optional(),
+    headline: z.string().min(1).optional(),
+    tagline: z.string().min(1).optional(),
+    note_label: z.string().min(1).optional(),
+    note_title: z.string().min(1).optional(),
+    note_text: z.string().min(1).optional(),
+  }).optional(),
+  characters: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    asset: pluginAssetPath,
+    agent_id: z.string().min(1).optional(),
+  })).min(1),
+  placements: z.array(z.object({
+    x: z.number().min(0).max(100),
+    y: z.number().min(0).max(100),
+  })).min(1),
+  motions: z.object({
+    running: sceneMotion.optional(),
+    stalled: sceneMotion.optional(),
+    idle: sceneMotion.optional(),
+    success: sceneMotion.optional(),
+  }).optional(),
+}).superRefine((scene, ctx) => {
+  if (scene.layout === "lanes" && !scene.route) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "lanes layout requires route assets", path: ["route"] });
+  }
+  if (new Set(scene.characters.map((character) => character.id)).size !== scene.characters.length) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "character ids must be unique", path: ["characters"] });
+  }
+});
+
+export type SceneWorldSlot = z.infer<typeof sceneWorldSlot>;
 
 export function parsePluginManifest(input: unknown): PluginManifest {
   return pluginManifest.parse(input);

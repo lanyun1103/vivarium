@@ -8,6 +8,8 @@ export type PostOptions = {
   validate?: boolean;
   /** Never throw; for hook subprocesses */
   softFail?: boolean;
+  /** Bounds the entire ingest request, including reading its response body. */
+  timeoutMs?: number;
 };
 
 export async function postEvents(events: VivariumEvent[], options: PostOptions = {}): Promise<boolean> {
@@ -21,9 +23,13 @@ export async function postEvents(events: VivariumEvent[], options: PostOptions =
     parseEventsBatch({ events });
   }
 
+  const abort = new AbortController();
+  const timeoutMs = options.timeoutMs ?? (options.softFail ? 1000 : 10000);
+  const timeout = setTimeout(() => abort.abort(), timeoutMs);
   const client = new VivariumClient({
     baseUrl,
     token: options.token ?? process.env.VIVARIUM_TOKEN,
+    fetchImpl: (input, init) => fetch(input, { ...init, signal: abort.signal }),
   });
 
   try {
@@ -31,10 +37,11 @@ export async function postEvents(events: VivariumEvent[], options: PostOptions =
     return true;
   } catch (err) {
     if (options.softFail) {
-      console.error("[vivarium]", err instanceof Error ? err.message : String(err));
       return false;
     }
     throw err;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import type { VivariumEvent } from "@vivarium/schema";
+import type { SessionRuntimeState, VivariumEvent } from "@vivarium/schema";
 import {
   sessionEndEvent,
   sessionStartEvent,
@@ -11,6 +12,8 @@ import {
 } from "@vivarium/schema";
 import {
   INBOX_AGENT_ID,
+  BUILTIN_LINES,
+  type BuiltinLine,
   mergePolicy,
   parsePolicy,
   policyJson,
@@ -47,6 +50,10 @@ export type SessionSummary = {
   updated_at: string;
   ended_at: string | null;
   outcome: string | null;
+  archived_at: string | null;
+  runtime_state: SessionRuntimeState | null;
+  state_reason: string | null;
+  state_updated_at: string | null;
   route_confidence: number | null;
   route_source: string | null;
   route_reason: string | null;
@@ -126,6 +133,10 @@ type SessionRow = {
   updated_at: string;
   ended_at: string | null;
   outcome: string | null;
+  archived_at: string | null;
+  runtime_state: SessionRuntimeState | null;
+  state_reason: string | null;
+  state_updated_at: string | null;
   route_confidence: number | null;
   route_source: string | null;
   route_reason: string | null;
@@ -152,12 +163,13 @@ const SLUG = /^[a-z][a-z0-9-]{0,63}$/;
 
 const SESSION_COLUMNS = `
   session_id, agent_id, reported_agent_id, harness, model, task,
-  started_at, updated_at, ended_at, outcome,
+  started_at, updated_at, ended_at, outcome, archived_at, runtime_state, state_reason, state_updated_at,
   route_confidence, route_source, route_reason, agent_locked
 `;
 
 function eventTimestamp(event: VivariumEvent, receivedAt: string): string {
-  return event.at ?? receivedAt;
+  const timestamp = event.at ? Date.parse(event.at) : NaN;
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : receivedAt;
 }
 
 function nowIso(): string {
@@ -176,6 +188,10 @@ function mapSession(row: SessionRow): SessionSummary {
     updated_at: row.updated_at,
     ended_at: row.ended_at,
     outcome: row.outcome,
+    archived_at: row.archived_at,
+    runtime_state: row.runtime_state,
+    state_reason: row.state_reason,
+    state_updated_at: row.state_updated_at,
     route_confidence: row.route_confidence,
     route_source: row.route_source,
     route_reason: row.route_reason,
@@ -206,10 +222,25 @@ function cleanText(value: string | null | undefined, max: number, field: string)
 }
 
 export type StoreOptions = {
+  seedAgents?: BuiltinLine[];
   classifier?: LightModelClassifier;
 };
 
 export class EventStore {
+  private readonly changeListeners = new Set<() => void>();
+
+  subscribeChanges(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => { this.changeListeners.delete(listener); };
+  }
+
+  private notifyChanged(): void {
+    // A failed observer must not turn a committed mutation into a failed request.
+    for (const listener of this.changeListeners) {
+      try { listener(); } catch { /* disconnected observer */ }
+    }
+  }
+
   readonly db: Database.Database;
   readonly classifier: LightModelClassifier;
 
@@ -218,17 +249,23 @@ export class EventStore {
     this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
-    migrate(this.db);
-    ensureBuiltinAgents(this.db);
+    migrate(this.db, [...BUILTIN_LINES, ...(opts.seedAgents ?? [])]);
+    ensureBuiltinAgents(this.db, undefined, [...BUILTIN_LINES, ...(opts.seedAgents ?? [])]);
     this.classifier = opts.classifier ?? new NullLightModel();
   }
 
   close(): void {
+    this.changeListeners.clear();
     this.db.close();
   }
 
   async insertEvents(events: VivariumEvent[]): Promise<number> {
     const parsed = events.map((raw) => vivariumEvent.parse(raw));
+    for (const event of parsed) {
+      if (event.type !== "session.start" || !event.project) continue;
+      const id = `project-${createHash("sha256").update(event.project.key).digest("hex").slice(0, 24)}`;
+      if (!this.getAgent(id)) this.createAgent({ agent_id: id, display_name: event.project.name, policy: { aliases: [], cwd_hints: [] } });
+    }
     const candidates = this.listRouteCandidates();
     const routes = new Map<number, Awaited<ReturnType<typeof routeSession>>>();
     for (let i = 0; i < parsed.length; i += 1) {
@@ -239,7 +276,7 @@ export class EventStore {
         i,
         await routeSession(
           {
-            reported_agent_id: start.agent_id,
+            reported_agent_id: start.project ? `project-${createHash("sha256").update(start.project.key).digest("hex").slice(0, 24)}` : start.agent_id,
             harness: start.harness,
             cwd: start.cwd,
             task: start.task,
@@ -251,15 +288,17 @@ export class EventStore {
     }
 
     const insertEvent = this.db.prepare(
-      `INSERT INTO events (session_id, type, at, payload) VALUES (@session_id, @type, @at, @payload)`,
+      `INSERT INTO events (session_id, type, at, payload, event_id) VALUES (@session_id, @type, @at, @payload, @event_id) ON CONFLICT(event_id) WHERE event_id IS NOT NULL DO NOTHING`,
     );
     const upsertSessionStart = this.db.prepare(`
       INSERT INTO sessions (
         session_id, agent_id, reported_agent_id, harness, model, cwd, task, host,
-        started_at, updated_at, route_confidence, route_source, route_reason, agent_locked
+        started_at, updated_at, route_confidence, route_source, route_reason, agent_locked,
+        runtime_state, state_updated_at
       ) VALUES (
         @session_id, @agent_id, @reported_agent_id, @harness, @model, @cwd, @task, @host,
-        @started_at, @updated_at, @route_confidence, @route_source, @route_reason, 0
+        @started_at, @updated_at, @route_confidence, @route_source, @route_reason, 0,
+        'running', @started_at
       )
       ON CONFLICT(session_id) DO UPDATE SET
         agent_id = CASE WHEN sessions.agent_locked = 1 THEN sessions.agent_id ELSE excluded.agent_id END,
@@ -272,6 +311,14 @@ export class EventStore {
         route_confidence = CASE WHEN sessions.agent_locked = 1 THEN sessions.route_confidence ELSE excluded.route_confidence END,
         route_source = CASE WHEN sessions.agent_locked = 1 THEN sessions.route_source ELSE excluded.route_source END,
         route_reason = CASE WHEN sessions.agent_locked = 1 THEN sessions.route_reason ELSE excluded.route_reason END,
+        runtime_state = CASE
+          WHEN sessions.started_at IS NULL AND sessions.state_updated_at IS NULL
+            AND sessions.ended_at IS NULL AND sessions.outcome IS NULL
+          THEN excluded.runtime_state ELSE sessions.runtime_state END,
+        state_updated_at = CASE
+          WHEN sessions.started_at IS NULL AND sessions.state_updated_at IS NULL
+            AND sessions.ended_at IS NULL AND sessions.outcome IS NULL
+          THEN excluded.state_updated_at ELSE sessions.state_updated_at END,
         started_at = COALESCE(sessions.started_at, excluded.started_at),
         updated_at = excluded.updated_at
     `);
@@ -283,7 +330,10 @@ export class EventStore {
         updated_at = @updated_at,
         ended_at = @ended_at,
         outcome = @outcome,
-        summary = @summary
+        summary = @summary,
+        runtime_state = NULL,
+        state_reason = NULL,
+        state_updated_at = @ended_at
       WHERE session_id = @session_id
     `);
     const ensureSession = this.db.prepare(`
@@ -292,30 +342,55 @@ export class EventStore {
       ) VALUES (
         @session_id, @agent_id, @updated_at, 'default', 0, 'no session.start yet', 0
       )
-      ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at
+      ON CONFLICT(session_id) DO NOTHING
     `);
 
+    const setSessionState = this.db.prepare(`
+      UPDATE sessions SET runtime_state = @state, state_reason = @reason,
+        state_updated_at = @at,
+        updated_at = CASE WHEN julianday(updated_at) > julianday(@at) THEN updated_at ELSE @at END
+      WHERE session_id = @session_id AND ended_at IS NULL AND outcome IS NULL
+        AND (julianday(state_updated_at) IS NULL OR julianday(@at) >= julianday(state_updated_at))
+    `);
+
+    let accepted = 0;
     const tx = this.db.transaction((batch: VivariumEvent[]) => {
       for (let i = 0; i < batch.length; i += 1) {
         const event = batch[i];
         if (!event) continue;
         const receivedAt = nowIso();
         const at = eventTimestamp(event, receivedAt);
-        insertEvent.run({
+        const inserted = insertEvent.run({
+          event_id: event.event_id ?? null,
           session_id: event.session_id,
           type: event.type,
           at,
           payload: JSON.stringify(event),
         });
+        if (!inserted.changes) continue;
+        accepted++;
 
         if (event.type === "session.start") {
           const s = sessionStartEvent.parse(event);
-          const decision = routes.get(i) ?? {
+          let decision = routes.get(i) ?? {
             agent_id: INBOX_AGENT_ID,
             confidence: 0,
             source: "inbox" as const,
             reason: "router missing",
           };
+          // Routing can await an external classifier. Recheck the target at commit
+          // time, after any archive changes made while the request was in flight.
+          const target = this.db.prepare(`SELECT archived FROM agents WHERE agent_id = ?`).get(decision.agent_id) as
+            | { archived: number }
+            | undefined;
+          if (!target || target.archived === 1) {
+            decision = {
+              agent_id: INBOX_AGENT_ID,
+              confidence: 0,
+              source: "inbox",
+              reason: `line ${decision.agent_id} is ${target ? "archived" : "unavailable"} at commit; left in inbox`,
+            };
+          }
           upsertSessionStart.run({
             session_id: s.session_id,
             agent_id: decision.agent_id,
@@ -341,6 +416,9 @@ export class EventStore {
             outcome: e.outcome,
             summary: e.summary ?? null,
           });
+        } else if (event.type === "session.state") {
+          ensureSession.run({ session_id: event.session_id, agent_id: INBOX_AGENT_ID, updated_at: at });
+          setSessionState.run({ session_id: event.session_id, state: event.state, reason: event.reason ?? null, at });
         } else {
           ensureSession.run({ session_id: event.session_id, agent_id: INBOX_AGENT_ID, updated_at: at });
           touchSession.run({ session_id: event.session_id, updated_at: at });
@@ -349,10 +427,11 @@ export class EventStore {
     });
 
     tx(parsed);
-    return parsed.length;
+    if (accepted) this.notifyChanged();
+    return accepted;
   }
 
-  listSessions(opts: { limit?: number; agentId?: string } = {}): SessionSummary[] {
+  listSessions(opts: { limit?: number; agentId?: string; archived?: boolean; offset?: number } = {}): SessionSummary[] {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
     const rows = this.db
       .prepare(
@@ -360,12 +439,75 @@ export class EventStore {
         SELECT ${SESSION_COLUMNS}
         FROM sessions
         WHERE (@agent_id IS NULL OR agent_id = @agent_id)
-        ORDER BY updated_at DESC
-        LIMIT @limit
+          AND ((@archived = 1 AND archived_at IS NOT NULL) OR (@archived = 0 AND archived_at IS NULL))
+        ORDER BY updated_at DESC, session_id
+        LIMIT @limit OFFSET @offset
       `,
       )
-      .all({ agent_id: opts.agentId ?? null, limit }) as SessionRow[];
+      .all({ agent_id: opts.agentId ?? null, limit, archived: opts.archived ? 1 : 0, offset: Math.max(0, Math.floor(opts.offset ?? 0)) }) as SessionRow[];
     return rows.map(mapSession);
+  }
+
+  archiveSession(sessionId: string, archived: boolean): SessionSummary {
+    if (!this.getSession(sessionId)) throw new StoreError("not_found", "会话不存在");
+    this.db.prepare("UPDATE sessions SET archived_at = ? WHERE session_id = ?")
+      .run(archived ? nowIso() : null, sessionId);
+    this.notifyChanged();
+    return this.getSession(sessionId)!.session;
+  }
+
+  connection(sessionId: string): { connector_id: string; session_id: string; remote_id: string; snapshot: string | null; synced_at: string | null; error: string | null } | null {
+    return this.db.prepare("SELECT * FROM session_connections WHERE session_id = ?").get(sessionId) as ReturnType<EventStore["connection"]> ?? null;
+  }
+
+  connectedSessions(): Array<{ session_id: string; remote_id: string }> {
+    return this.db.prepare("SELECT c.session_id, c.remote_id FROM session_connections c JOIN sessions s ON s.session_id = c.session_id WHERE s.archived_at IS NULL")
+      .all() as Array<{ session_id: string; remote_id: string }>;
+  }
+
+  bindSession(sessionId: string, remoteId: string, connectorId = "paseo"): void {
+    this.db.prepare("INSERT INTO session_connections (session_id, remote_id, connector_id) VALUES (?, ?, ?) ON CONFLICT(session_id) DO NOTHING")
+      .run(sessionId, remoteId, connectorId);
+    this.notifyChanged();
+  }
+
+  saveConnection(sessionId: string, snapshot: unknown, state: SessionRuntimeState, reason: string | null): void {
+    const now = nowIso();
+    const previous = this.connection(sessionId);
+    const session = this.db.prepare("SELECT runtime_state, state_reason, ended_at, outcome FROM sessions WHERE session_id = ?")
+      .get(sessionId) as Pick<SessionSummary, "runtime_state" | "state_reason" | "ended_at" | "outcome"> | undefined;
+    const serialized = JSON.stringify(snapshot);
+    const changed = previous?.snapshot !== serialized || previous?.error != null
+      || (session != null && !session.ended_at && !session.outcome
+        && (session.runtime_state !== state || session.state_reason !== reason));
+    this.db.transaction(() => {
+      this.db.prepare("UPDATE session_connections SET snapshot = ?, synced_at = ?, error = NULL WHERE session_id = ?")
+        .run(serialized, now, sessionId);
+      this.db.prepare(`UPDATE sessions SET runtime_state = ?, state_reason = ?, state_updated_at = ?, updated_at = ?
+        WHERE session_id = ? AND ended_at IS NULL AND outcome IS NULL`)
+        .run(state, reason, now, now, sessionId);
+    })();
+    if (changed) this.notifyChanged();
+  }
+
+  connectionError(sessionId: string, error: string): void {
+    const previous = this.connection(sessionId);
+    this.db.prepare("UPDATE session_connections SET error = ? WHERE session_id = ?").run(error, sessionId);
+    if (previous && previous.error !== error) this.notifyChanged();
+  }
+
+  command(commandId: string): { session_id: string; fingerprint: string; status: string; detail: string | null } | null {
+    return this.db.prepare("SELECT * FROM session_commands WHERE command_id = ?").get(commandId) as ReturnType<EventStore["command"]> ?? null;
+  }
+
+  beginCommand(commandId: string, sessionId: string, fingerprint: string): void {
+    this.db.prepare("INSERT INTO session_commands (command_id, session_id, fingerprint, status, created_at) VALUES (?, ?, ?, 'pending', ?)")
+      .run(commandId, sessionId, fingerprint, nowIso());
+  }
+
+  finishCommand(commandId: string, status: string, detail: string | null = null): void {
+    this.db.prepare("UPDATE session_commands SET status = ?, detail = ? WHERE command_id = ?").run(status, detail, commandId);
+    this.notifyChanged();
   }
 
   listAgents(opts: { limit?: number; includeArchived?: boolean } = {}): AgentSummary[] {
@@ -376,17 +518,17 @@ export class EventStore {
         SELECT
           a.agent_id, a.display_name, a.line, a.avatar, a.archived, a.description,
           a.policy_json, a.created_at, a.updated_at,
-          COALESCE((SELECT COUNT(*) FROM sessions s WHERE s.agent_id = a.agent_id), 0) AS session_count,
+          COALESCE((SELECT COUNT(*) FROM sessions s WHERE s.agent_id = a.agent_id AND s.archived_at IS NULL), 0) AS session_count,
           COALESCE((
             SELECT COUNT(*) FROM sessions s
-            WHERE s.agent_id = a.agent_id AND s.ended_at IS NULL AND s.outcome IS NULL
+            WHERE s.agent_id = a.agent_id AND s.archived_at IS NULL AND s.ended_at IS NULL AND s.outcome IS NULL
           ), 0) AS running_count,
           (
             SELECT s.session_id FROM sessions s
-            WHERE s.agent_id = a.agent_id
+            WHERE s.agent_id = a.agent_id AND s.archived_at IS NULL
             ORDER BY s.updated_at DESC LIMIT 1
           ) AS last_session_id,
-          (SELECT MAX(s.updated_at) FROM sessions s WHERE s.agent_id = a.agent_id) AS last_activity
+          (SELECT MAX(s.updated_at) FROM sessions s WHERE s.agent_id = a.agent_id AND s.archived_at IS NULL) AS last_activity
         FROM agents a
         WHERE (@include_archived = 1 OR a.archived = 0)
         ORDER BY running_count DESC, COALESCE(last_activity, a.updated_at) DESC
@@ -405,17 +547,17 @@ export class EventStore {
         SELECT
           a.agent_id, a.display_name, a.line, a.avatar, a.archived, a.description,
           a.policy_json, a.created_at, a.updated_at,
-          COALESCE((SELECT COUNT(*) FROM sessions s WHERE s.agent_id = a.agent_id), 0) AS session_count,
+          COALESCE((SELECT COUNT(*) FROM sessions s WHERE s.agent_id = a.agent_id AND s.archived_at IS NULL), 0) AS session_count,
           COALESCE((
             SELECT COUNT(*) FROM sessions s
-            WHERE s.agent_id = a.agent_id AND s.ended_at IS NULL AND s.outcome IS NULL
+            WHERE s.agent_id = a.agent_id AND s.archived_at IS NULL AND s.ended_at IS NULL AND s.outcome IS NULL
           ), 0) AS running_count,
           (
             SELECT s.session_id FROM sessions s
-            WHERE s.agent_id = a.agent_id
+            WHERE s.agent_id = a.agent_id AND s.archived_at IS NULL
             ORDER BY s.updated_at DESC LIMIT 1
           ) AS last_session_id,
-          (SELECT MAX(s.updated_at) FROM sessions s WHERE s.agent_id = a.agent_id) AS last_activity
+          (SELECT MAX(s.updated_at) FROM sessions s WHERE s.agent_id = a.agent_id AND s.archived_at IS NULL) AS last_activity
         FROM agents a
         WHERE a.agent_id = ?
       `,
@@ -469,6 +611,7 @@ export class EventStore {
       });
     const created = this.getAgent(agentId);
     if (!created) throw new StoreError("not_found", "agent missing after insert");
+    this.notifyChanged();
     return created;
   }
 
@@ -510,6 +653,7 @@ export class EventStore {
     }
     const updated = this.getAgent(agentId);
     if (!updated) throw new StoreError("not_found", "agent not found");
+    if (sets.length) this.notifyChanged();
     return updated;
   }
 
@@ -537,6 +681,7 @@ export class EventStore {
       )
       .run({ agent_id: agentId, session_id: sessionId, updated_at: at });
     const row = this.db.prepare(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE session_id = ?`).get(sessionId) as SessionRow;
+    this.notifyChanged();
     return mapSession(row);
   }
 
@@ -573,7 +718,7 @@ export class EventStore {
           COUNT(*) AS total,
           COALESCE(SUM(CASE WHEN ended_at IS NULL AND outcome IS NULL THEN 1 ELSE 0 END), 0) AS running,
           COALESCE(SUM(CASE WHEN ended_at IS NOT NULL OR outcome IS NOT NULL THEN 1 ELSE 0 END), 0) AS ended
-        FROM sessions WHERE agent_id = ?
+        FROM sessions WHERE agent_id = ? AND archived_at IS NULL
       `,
       )
       .get(agentId) as { total: number; running: number; ended: number };
@@ -581,7 +726,7 @@ export class EventStore {
       .prepare(
         `
         SELECT task FROM sessions
-        WHERE agent_id = ? AND task IS NOT NULL AND trim(task) != ''
+        WHERE agent_id = ? AND archived_at IS NULL AND task IS NOT NULL AND trim(task) != ''
         ORDER BY updated_at DESC LIMIT 3
       `,
       )
@@ -593,7 +738,7 @@ export class EventStore {
         FROM events e
         WHERE e.type = 'session.step'
           AND e.session_id IN (
-            SELECT session_id FROM sessions WHERE agent_id = ? ORDER BY updated_at DESC LIMIT 5
+            SELECT session_id FROM sessions WHERE agent_id = ? AND archived_at IS NULL ORDER BY updated_at DESC LIMIT 5
           )
         ORDER BY e.id DESC
         LIMIT 1
@@ -615,10 +760,16 @@ export class EventStore {
     const rows = this.db
       .prepare(
         `
-        SELECT DISTINCT session_id FROM events
-        WHERE type = 'session.step'
-          AND session_id IN (${placeholders})
-          AND json_extract(payload, '$.status') = 'failed'
+        SELECT DISTINCT e.session_id FROM events e
+        WHERE e.type = 'session.step'
+          AND e.session_id IN (${placeholders})
+          AND json_extract(e.payload, '$.status') = 'failed'
+          AND NOT EXISTS (
+            SELECT 1 FROM events newer
+            WHERE newer.session_id = e.session_id AND newer.type = 'session.step'
+              AND newer.id > e.id
+              AND json_extract(newer.payload, '$.step_id') = json_extract(e.payload, '$.step_id')
+          )
       `,
       )
       .all(...sessionIds) as { session_id: string }[];
@@ -712,6 +863,10 @@ export class EventStore {
           updated_at: turns[0]?.at ?? nowIso(),
           ended_at: null,
           outcome: null,
+          archived_at: null,
+          runtime_state: null,
+          state_reason: null,
+          state_updated_at: null,
           route_confidence: 0,
           route_source: "inbox",
           route_reason: "session row missing",
@@ -734,7 +889,7 @@ export class EventStore {
       .prepare(
         `
         SELECT agent_id, task FROM sessions
-        WHERE agent_id IN (${placeholders}) AND task IS NOT NULL AND trim(task) != ''
+        WHERE archived_at IS NULL AND agent_id IN (${placeholders}) AND task IS NOT NULL AND trim(task) != ''
         ORDER BY updated_at DESC
       `,
       )

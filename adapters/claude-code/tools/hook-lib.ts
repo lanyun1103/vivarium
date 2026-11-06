@@ -29,6 +29,51 @@ export type StopInput = HookCommonInput & {
   stop_hook_active?: boolean;
 };
 
+export type NotificationInput = HookCommonInput & {
+  notification_type?: string;
+};
+
+export type ToolResultInput = HookCommonInput & {
+  tool_name?: string;
+};
+
+/** Explicit lifecycle signals; a completed response alone never needs approval. */
+export function buildSessionStateEvent(
+  input: HookCommonInput,
+  state: "running" | "paused" | "waiting_input",
+  reason: string,
+): VivariumEvent | null {
+  if (!input.session_id?.trim()) return null;
+  return { type: "session.state", session_id: input.session_id, at: isoNow(), state, reason };
+}
+
+export function buildUserPromptEvents(input: UserPromptSubmitInput, opts: BuildEventsOptions): VivariumEvent[] {
+  const state = buildSessionStateEvent(input, "running", "user_prompt_submitted");
+  const turn = buildUserTurnEvent(input, opts);
+  return [state, turn].filter((event): event is VivariumEvent => event !== null);
+}
+
+export function buildStopEvents(input: StopInput, opts: BuildEventsOptions): VivariumEvent[] {
+  if (input.stop_hook_active) return [];
+  const turn = buildAssistantTurnFromStop(input, opts);
+  const state = buildSessionStateEvent(input, "paused", "response_finished");
+  return [turn, state].filter((event): event is VivariumEvent => event !== null);
+}
+
+export function buildNotificationEvents(input: NotificationInput): VivariumEvent[] {
+  // idle_prompt is an idle reminder, not proof of a pending permission decision.
+  if (input.notification_type !== "permission_prompt") return [];
+  const state = buildSessionStateEvent(input, "waiting_input", "permission_prompt");
+  return state ? [state] : [];
+}
+
+export function buildToolResultEvents(input: ToolResultInput): VivariumEvent[] {
+  if (!input.tool_name?.trim()) return [];
+  if (input.hook_event_name !== "PostToolUse" && input.hook_event_name !== "PostToolUseFailure") return [];
+  const state = buildSessionStateEvent(input, "running", "tool_result_received");
+  return state ? [state] : [];
+}
+
 export function readStdinJson<T>(): T | null {
   try {
     const raw = readStdin();

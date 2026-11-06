@@ -1,14 +1,18 @@
 import type { VivariumEvent } from "@vivarium/schema";
 import {
-  buildAssistantTurnFromStop,
+  buildNotificationEvents,
   buildSessionEndEvents,
   buildSessionStartEvents,
-  buildUserTurnEvent,
+  buildStopEvents,
+  buildToolResultEvents,
+  buildUserPromptEvents,
   isoNow,
   readStdinJson,
+  type NotificationInput,
   type SessionEndInput,
   type SessionStartInput,
   type StopInput,
+  type ToolResultInput,
   type UserPromptSubmitInput,
 } from "./hook-lib.js";
 import { parseTranscriptJsonlFile, parsedTurnsToEvents } from "./parse-transcript-jsonl.js";
@@ -53,7 +57,7 @@ async function appendTranscriptFromPath(
 async function main(): Promise<void> {
   const hook = process.argv[2];
   if (!hook) {
-    console.error("usage: hook-run.ts <SessionStart|SessionEnd|UserPromptSubmit|Stop>");
+    console.error("usage: hook-run.ts <SessionStart|SessionEnd|UserPromptSubmit|Stop|Notification|ToolResult>");
     process.exit(0);
   }
 
@@ -72,14 +76,20 @@ async function main(): Promise<void> {
     }
     case "UserPromptSubmit": {
       const input = readStdinJson<UserPromptSubmitInput>() ?? {};
-      const turn = buildUserTurnEvent(input, { maxTurnChars });
-      events = turn ? [turn] : [];
+      events = buildUserPromptEvents(input, { maxTurnChars });
       break;
     }
     case "Stop": {
       const input = readStdinJson<StopInput>() ?? {};
-      const turn = buildAssistantTurnFromStop(input, { maxTurnChars });
-      events = turn ? [turn] : [];
+      events = buildStopEvents(input, { maxTurnChars });
+      break;
+    }
+    case "Notification": {
+      events = buildNotificationEvents(readStdinJson<NotificationInput>() ?? {});
+      break;
+    }
+    case "ToolResult": {
+      events = buildToolResultEvents(readStdinJson<ToolResultInput>() ?? {});
       break;
     }
     default:
@@ -91,7 +101,6 @@ async function main(): Promise<void> {
   await postEvents(events, { softFail: true, validate: true });
 }
 
-main().catch((err) => {
-  console.error("[vivarium]", err instanceof Error ? err.message : String(err));
+main().catch(() => {
   process.exit(0);
 });

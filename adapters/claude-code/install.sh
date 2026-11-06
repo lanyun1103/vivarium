@@ -4,16 +4,17 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [--project DIR] [--user] [--dry-run]
+Usage: install.sh [--project DIR] [--user] [--dry-run] [--with-permissions]
 
   --project DIR   Install into DIR/.claude (default: current directory)
   --user          Also print ~/.claude merge instructions (does not overwrite user settings)
   --dry-run       Print actions without writing files
+  --with-permissions  Also report permission notifications and tool results
 
 Writes:
   .claude/vivarium.env.example  → copy to vivarium.env and edit
   .claude/hooks/vivarium/*.sh   → wrappers calling this repo's adapter
-  .claude/settings.local.json   → merges SessionStart, SessionEnd, optional UserPromptSubmit
+  .claude/settings.local.json   → merges SessionStart, SessionEnd, UserPromptSubmit, Stop
 
 Requires: pnpm install at vivarium repo root (for tsx + schema).
 EOF
@@ -22,6 +23,7 @@ EOF
 TARGET="${PWD}"
 USER_HINT=false
 DRY=false
+WITH_PERMISSIONS=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -35,6 +37,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --dry-run)
       DRY=true
+      shift
+      ;;
+    --with-permissions)
+      WITH_PERMISSIONS=true
       shift
       ;;
     -h | --help)
@@ -80,7 +86,7 @@ export VIVARIUM_REPO="${REPO_ROOT}"
 export CLAUDE_PROJECT_DIR="\${CLAUDE_PROJECT_DIR:-${TARGET}}"
 # shellcheck disable=SC1091
 [[ -f "\${CLAUDE_PROJECT_DIR}/.claude/vivarium.env" ]] && source "\${CLAUDE_PROJECT_DIR}/.claude/vivarium.env"
-exec "\${VIVARIUM_REPO}/adapters/claude-code/${hook}"
+exec bash "\${VIVARIUM_REPO}/adapters/claude-code/${hook}"
 EOF
   chmod +x "${path}"
 }
@@ -89,6 +95,10 @@ write_wrapper "session-start.sh" "session-start.sh"
 write_wrapper "session-end.sh" "session-end.sh"
 write_wrapper "user-prompt-submit.sh" "user-prompt-submit.sh"
 write_wrapper "stop-turn.sh" "stop-turn.sh"
+if [[ "${WITH_PERMISSIONS}" == true ]]; then
+  write_wrapper "notification.sh" "notification.sh"
+  write_wrapper "tool-result.sh" "tool-result.sh"
+fi
 
 ENV_EXAMPLE="${CLAUDE_DIR}/vivarium.env.example"
 if [[ "${DRY}" == true ]]; then
@@ -104,6 +114,7 @@ EOF
 fi
 
 FRAGMENT="${ADAPTER}/templates/settings.local.fragment.json"
+PERMISSION_FRAGMENT="${ADAPTER}/templates/settings.permissions.fragment.json"
 if [[ ! -f "${FRAGMENT}" ]]; then
   echo "Missing template: ${FRAGMENT}" >&2
   exit 1
@@ -115,19 +126,32 @@ merge_settings() {
     return
   fi
   if command -v jq >/dev/null 2>&1; then
+    local fragment_json
+    fragment_json="$(cat "${FRAGMENT}")"
+    if [[ "${WITH_PERMISSIONS}" == true ]]; then
+      fragment_json="$(jq -s '.[0] * .[1]' "${FRAGMENT}" "${PERMISSION_FRAGMENT}")"
+    fi
     if [[ -f "${SETTINGS}" ]]; then
-      jq -s '
-        .[0] as $a | .[1] as $b |
-        ($a * $b) |
-        .hooks = (($a.hooks // {}) * ($b.hooks // {}))
-      ' "${SETTINGS}" "${FRAGMENT}" >"${SETTINGS}.tmp"
+      # Replace our old async entries on upgrade; preserve other integrations.
+      jq --argjson fragment "${fragment_json}" '
+        .hooks = (reduce ($fragment.hooks | to_entries[]) as $entry
+          (.hooks // {}; .[$entry.key] = (
+            [(.[$entry.key] // [])[] |
+              .hooks = [.hooks[]? | .command as $command |
+                select(all($entry.value[].hooks[]; .command != $command))] |
+              select(.hooks | length > 0)] + $entry.value)))
+      ' "${SETTINGS}" >"${SETTINGS}.tmp"
     else
-      cp "${FRAGMENT}" "${SETTINGS}.tmp"
+      printf '%s\n' "${fragment_json}" >"${SETTINGS}.tmp"
     fi
     mv "${SETTINGS}.tmp" "${SETTINGS}"
   else
     echo "jq not found — copy hooks from ${FRAGMENT} into ${SETTINGS} manually." >&2
     cp "${FRAGMENT}" "${CLAUDE_DIR}/settings.local.fragment.json"
+    if [[ "${WITH_PERMISSIONS}" == true ]]; then
+      cp "${PERMISSION_FRAGMENT}" "${CLAUDE_DIR}/settings.permissions.fragment.json"
+      echo "Also merge ${CLAUDE_DIR}/settings.permissions.fragment.json manually." >&2
+    fi
   fi
 }
 
@@ -147,7 +171,7 @@ Next steps:
   2. Ensure Vivarium API is running: pnpm dev:api (from ${REPO_ROOT})
   3. Run pnpm install once in ${REPO_ROOT}
   4. Open Claude Code in ${TARGET}; hooks run on SessionStart / SessionEnd
-  5. Optional user turns: UserPromptSubmit hook is included (async) — assistant turns are NOT available yet
+  5. UserPromptSubmit reports running; Stop reports paused and the assistant reply
 
 Verify without Claude Code:
   VIVARIUM_URL=http://127.0.0.1:8787 pnpm dry-run:claude

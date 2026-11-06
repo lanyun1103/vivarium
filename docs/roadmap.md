@@ -12,8 +12,19 @@ Milestone overview for Vivarium / 活体台. Scope is intentionally incremental;
 | **M3.6** | Plugin host | Local skin/emoji packs, semantic keys, web skin picker ✅ |
 | **M4** | Multi-harness adapters | Grok Bot CLI ingest, Paseo snapshot mapper + dry-run ✅ |
 | **M5** | OSS polish | LICENSE, README, CONTRIBUTING, SECURITY, GitHub templates ✅ |
-| **M6** | Live + ops | WebSocket/SSE; OIDC; retention; optional integrations (see below). Not started. |
+| **M6** | Live + ops | SSE invalidations with authentication, reconnect and polling fallback implemented. OIDC, retention and optional integrations remain pending; browser visual acceptance for this slice is still pending. |
 | **M7** | Product-line agents | First-class lines (天眼 / 公司 / 待分拣…), light router, brain skeleton, UI home by line. ✅ this slice. Real LLM calls stay behind a stub. |
+| **Scene worlds** | Living plugin UI | Zoo World, declarative `scene.world` contract, animated agent roles, complete roster, scene language, responsive workspace and theme-only fallback. ✅ |
+
+## Independent companion slice (2026-11-05)
+
+Implemented in the working branch: connector registry with capability declarations, explicit binding-based control dispatch, clean Inbox-only defaults and optional example policies, exact project grouping, v5 event idempotency, metadata-only Claude Code/Codex native emitters, local queue collection, reversible preview/apply/uninstall and doctor commands, one-process loopback runtime, platform-specific portable packaging, optional read-only Magpie usage access. See [native integrations](native-integrations.md) for current boundaries and validation.
+
+Release gates remaining: real host hook trust/delivery acceptance, visual UI acceptance, Windows native-hook setup, cross-platform release builds, signed desktop packaging and public distribution. Codex App Server control, a Magpie embedded plugin, transcript opt-in for the new native adapter and reliable cross-source session linking are separate future work. Do not represent a generated local archive as a public release.
+
+## Session interaction slice
+
+Implemented: local Session archive/restore, separate archived listing and pagination, explicit real Paseo agent connection, recent conversation, replies, normalized question forms and per-request permission actions. Delivery receipts prevent duplicate commands and distinguish unknown delivery. Verified local read connectivity with Windows Paseo 0.11.4 and macOS Paseo 0.14.0 (automatic discovery, exact binding and recent dialogue). Command tests use isolated fixtures; no live prompts were sent. SSE transport and reconnect were verified through the Vite proxy; visual browser acceptance remains pending. Full transcript history ingestion, automatic discovery/import, Linux/custom-install discovery, and additional harness command channels remain future work. See [session control](./session-control.md).
 
 ## Product notes (not committed code)
 
